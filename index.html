@@ -290,10 +290,11 @@ $("#go").addEventListener("click", async () => {
       const eq = line.indexOf("=");
       return (eq >= 0 ? line.slice(eq + 1) : line).trim().replace(/=/g, "");
     }).filter(Boolean);
-    const prompt = glossaryTerms.join(", ").replace(/=/g, "").slice(0, 190);
+    const prompt = glossaryTerms.reduce((out, term) => { const next = out ? out + ", " + term : term; return next.length < 200 ? next : out; }, "");
     const language = $("#lang").value;
     $("#techWav").textContent = "WAV source : " + (wavBytes / 1024).toFixed(1) + " Ko ; durée : " + totalDuration.toFixed(2) + " s ; mono, 16 kHz.";
     $("#techPrompt").textContent = "Prompt envoyé : " + (prompt || "aucun (paramètre omis)");
+    $("#techChunks").style.whiteSpace = "pre-wrap";
     $("#techChunks").textContent = "";
     $("#techText").value = "";
     $("#techSegments").textContent = "Segments reçus : 0";
