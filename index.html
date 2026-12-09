@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sous-titres rapides</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#EDF0EE;--ink:#12261D;--muted:#5B6B63;--card:#fff;--green:#0E6B4A;--yellow:#F6C945;--line:#D5DCD7;--red:#B3261E}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 60px}
+h1{font:800 32px/1.1 "Bricolage Grotesque",system-ui,sans-serif;margin:8px 0 6px}
+h2{font:600 19px/1.2 "Bricolage Grotesque",system-ui,sans-serif;margin:0 0 12px}
+.lead{color:var(--muted);margin:0 0 20px}
+section,details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+summary{font-weight:600;cursor:pointer}
+label{display:block;font-size:14px;color:var(--muted);margin:12px 0 4px}
+input[type=password],input[type=number],select,textarea.g{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit;background:#fff;color:var(--ink)}
+textarea.g{min-height:80px}
+input[type=file]{width:100%;padding:10px;border:1px dashed var(--green);border-radius:8px;background:#F6FAF8}
+video{width:100%;max-height:280px;background:#000;border-radius:10px;margin-top:12px}
+button{font:600 16px Figtree,system-ui,sans-serif;border:0;border-radius:10px;padding:12px 16px;cursor:pointer;background:var(--green);color:#fff}
+button.alt{background:#fff;color:var(--green);border:1px solid var(--green)}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#status{margin:10px 0 0;font-size:15px;color:var(--muted)}
+#status.err{color:var(--red)}
+.row{display:flex;gap:8px;align-items:flex-start;padding:8px;border-radius:10px;border-left:5px solid transparent}
+.row.on{background:#FFF7D6;border-left-color:var(--yellow)}
+.row .t{flex:0 0 auto;background:#fff;color:var(--green);border:1px solid var(--line);padding:6px 8px;font-size:13px}
+.row textarea{flex:1;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;resize:none;overflow:hidden;color:var(--ink);background:#fff}
+.hint{font-size:14px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>Sous-titres rapides</h1>
+<p class="lead">Envoie une vidéo, corrige le texte, exporte un fichier SRT pour ton logiciel de montage.</p>
+
+<details>
+<summary>Réglages</summary>
+<label for="key">Clé Groq (gratuite sur console.groq.com, reste sur ton appareil)</label>
+<input id="key" type="password" autocomplete="off" placeholder="gsk_...">
+<label for="lang">Langue de la vidéo</label>
+<select id="lang"><option value="fr">Français</option><option value="">Détection automatique</option><option value="en">Anglais</option></select>
+<label for="maxlen">Longueur maximale d’une ligne (caractères)</label>
+<input id="maxlen" type="number" min="10" max="80" value="32">
+<label for="gloss">Glossaire (une correction par ligne, sous la forme <em>mal écrit = bien écrit</em>)</label>
+<textarea id="gloss" class="g" placeholder="djam = jàmm&#10;tiktok = TikTok"></textarea>
+</details>
+
+<section>
+<h2>1. Ta vidéo</h2>
+<input id="file" type="file" accept="video/*,audio/*">
+<video id="vid" controls playsinline hidden></video>
+<div class="actions"><button id="go" disabled>Transcrire</button></div>
+<p id="status" role="status">Choisis un fichier pour commencer. Durée maximale : 13 minutes.</p>
+</section>
+
+<section>
+<h2>2. Texte à corriger</h2>
+<p class="hint">Touche l’heure d’une ligne pour y aller dans la vidéo. La ligne en cours de lecture est surlignée.</p>
+<div id="list"><p class="hint">Rien à corriger pour le moment.</p></div>
+</section>
+
+<section>
+<h2>3. Export</h2>
+<div class="actions">
+<button id="srt" class="alt" disabled>Télécharger le SRT</button>
+<button id="txt" class="alt" disabled>Copier le texte</button>
+<button id="json" class="alt" disabled>Télécharger mes corrections</button>
+</div>
+<p class="hint">Le fichier de corrections garde le texte d’origine et ta version corrigée : il servira plus tard à améliorer la reconnaissance du wolof.</p>
+</section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const store = {
+  get: k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }
+};
+let segs = [];
+let file = null;
+
+for (const id of ["key", "lang", "maxlen", "gloss"]) {
+  const el = $("#" + id), saved = store.get("st_" + id);
+  if (saved) el.value = saved;
+  el.addEventListener("input", () => store.set("st_" + id, el.value));
+}
+
+function say(msg, err) { const s = $("#status"); s.textContent = msg; s.className = err ? "err" : ""; }
+
+$("#file").addEventListener("change", e => {
+  file = e.target.files[0] || null;
+  if (!file) return;
+  const v = $("#vid");
+  v.src = URL.createObjectURL(file);
+  v.hidden = false;
+  $("#go").disabled = false;
+  say("Prêt. Touche « Transcrire ».");
+});
+
+function encodeWav(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), dv = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); dv.setUint32(4, 36 + samples.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, "data"); dv.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const x = Math.max(-1, Math.min(1, samples[i]));
+    dv.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7FFF, true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+async function toWav(f) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  let dec;
+  try { dec = await ac.decodeAudioData(await f.arrayBuffer()); }
+  catch (e) { throw new Error("Ce fichier n’a pas pu être lu. Essaie avec une vidéo plus légère ou exporte l’audio en MP3."); }
+  finally { if (ac.close) ac.close(); }
+  if (dec.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
+  const off = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
+  const src = off.createBufferSource();
+  src.buffer = dec; src.connect(off.destination); src.start();
+  const out = await off.startRendering();
+  return encodeWav(out.getChannelData(0), 16000);
+}
+
+function applyGloss(text) {
+  let t = text;
+  for (const line of $("#gloss").value.split("\n")) {
+    const i = line.indexOf("=");
+    if (i < 1) continue;
+    const a = line.slice(0, i).trim(), b = line.slice(i + 1).trim();
+    if (!a) continue;
+    t = t.replace(new RegExp(a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), b);
+  }
+  return t;
+}
+
+$("#go").addEventListener("click", async () => {
+  const key = $("#key").value.trim();
+  if (!key) { say("Ajoute ta clé Groq dans les réglages.", true); return; }
+  const btn = $("#go");
+  btn.disabled = true;
+  try {
+    say("Préparation de l’audio…");
+    const wav = await toWav(file);
+    say("Transcription en cours…");
+    const fd = new FormData();
+    fd.append("file", wav, "audio.wav");
+    fd.append("model", "whisper-large-v3-turbo");
+    fd.append("response_format", "verbose_json");
+    fd.append("timestamp_granularities[]", "segment");
+    fd.append("temperature", "0");
+    if ($("#lang").value) fd.append("language", $("#lang").value);
+    const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST", headers: { Authorization: "Bearer " + key }, body: fd
+    });
+    if (!res.ok) {
+      let m = "Erreur " + res.status;
+      try { const j = await res.json(); if (j.error && j.error.message) m += " : " + j.error.message; } catch (e) {}
+      throw new Error(m);
+    }
+    const data = await res.json();
+    segs = (data.segments || []).map(s => {
+      const o = s.text.trim();
+      return { start: s.start, end: s.end, orig: o, text: applyGloss(o) };
+    });
+    render();
+    say(segs.length + " lignes trouvées. Corrige ce qui est faux, puis exporte.");
+  } catch (e) {
+    say(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function fmt(t, comma) {
+  const ms = Math.round(t * 1000), h = Math.floor(ms / 3600000), m = Math.floor(ms % 3600000 / 60000),
+        s = Math.floor(ms % 60000 / 1000), r = ms % 1000, p = (n, l = 2) => String(n).padStart(l, "0");
+  return p(h) + ":" + p(m) + ":" + p(s) + (comma ? "," : ".") + p(r, 3);
+}
+
+function size(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+
+function render() {
+  const list = $("#list");
+  list.textContent = "";
+  segs.forEach((s, i) => {
+    const row = document.createElement("div"); row.className = "row"; row.id = "r" + i;
+    const b = document.createElement("button"); b.className = "t"; b.textContent = fmt(s.start).slice(3, 8);
+    b.addEventListener("click", () => { const v = $("#vid"); v.currentTime = s.start; v.play(); });
+    const ta = document.createElement("textarea"); ta.value = s.text; ta.rows = 1;
+    ta.addEventListener("input", () => { s.text = ta.value; size(ta); });
+    row.append(b, ta); list.append(row); size(ta);
+  });
+  for (const id of ["srt", "txt", "json"]) $("#" + id).disabled = !segs.length;
+}
+
+$("#vid").addEventListener("timeupdate", () => {
+  const t = $("#vid").currentTime;
+  const idx = segs.findIndex(s => t >= s.start && t < s.end);
+  document.querySelectorAll(".row.on").forEach(r => r.classList.remove("on"));
+  if (idx >= 0) $("#r" + idx).classList.add("on");
+});
+
+function wrap(text, n) {
+  const words = text.split(/\s+/).filter(Boolean), lines = [];
+  let cur = "";
+  for (const w of words) {
+    if (cur && (cur + " " + w).length > n) { lines.push(cur); cur = w; }
+    else cur = cur ? cur + " " + w : w;
+  }
+  if (cur) lines.push(cur);
+  return lines.join("\n");
+}
+
+function save(name, content, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = name; document.body.append(a); a.click(); a.remove();
+}
+
+const base = () => (file ? file.name.replace(/\.[^.]+$/, "") : "sous-titres");
+
+$("#srt").addEventListener("click", () => {
+  const n = parseInt($("#maxlen").value, 10) || 32;
+  const out = segs.map((s, i) => (i + 1) + "\n" + fmt(s.start, true) + " --> " + fmt(s.end, true) + "\n" + wrap(s.text, n) + "\n").join("\n");
+  save(base() + ".srt", out, "application/x-subrip");
+});
+
+$("#txt").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(segs.map(s => s.text).join("\n")); say("Texte copié."); }
+  catch (e) { say("Impossible de copier. Utilise le SRT à la place.", true); }
+});
+
+$("#json").addEventListener("click", () => {
+  const diff = segs.filter(s => s.text !== s.orig).map(s => ({ debut: s.start, fin: s.end, avant: s.orig, apres: s.text }));
+  save(base() + "-corrections.json", JSON.stringify(diff, null, 2), "application/json");
+});
+</script>
+</body>
+</html>
