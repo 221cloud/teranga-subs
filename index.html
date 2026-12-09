@@ -66,8 +66,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <p id="techPrompt" class="hint">Prompt envoyé : aucun.</p>
 <p id="techSegments" class="hint">Segments reçus : —</p>
 <p id="techPeak" class="hint">Volume maximum détecté : —</p>
+<div id="techChunks" class="hint">Détails par morceau : —</div>
 <label for="techText">Texte brut complet renvoyé par Groq (champ « text »)</label>
-<textarea id="techText" class="g" readonly placeholder="La réponse Groq apparaîtra ici."></textarea>
+<textarea id="techText" class="g" readonly placeholder="Les réponses Groq apparaîtront ici, morceau par morceau."></textarea>
 </details>
 <p id="status" role="status">Choisis un fichier pour commencer. Durée maximale : 13 minutes.</p>
 </section>
@@ -214,6 +215,50 @@ async function toWav(f) {
   return { blob: encodeWav(out.getChannelData(0), 16000), filename: "audio.wav" };
 }
 
+function wavChunk(fullBuffer, startFrame, endFrame) {
+  const bytes = new Uint8Array(fullBuffer);
+  const dataStart = 44 + startFrame * 2, dataEnd = 44 + endFrame * 2;
+  const pcm = bytes.slice(dataStart, dataEnd);
+  const out = new ArrayBuffer(44 + pcm.length), view = new DataView(out);
+  const write = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+  write(0, "RIFF"); view.setUint32(4, 36 + pcm.length, true); write(8, "WAVE"); write(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  write(36, "data"); view.setUint32(40, pcm.length, true);
+  new Uint8Array(out, 44).set(pcm);
+  let peak = 0;
+  for (let offset = 44; offset + 1 < out.byteLength; offset += 2) peak = Math.max(peak, Math.abs(view.getInt16(offset, true)) / 32768);
+  return { blob: new Blob([out], { type: "audio/wav" }), duration: (endFrame - startFrame) / 16000, peak };
+}
+
+function isOnlyDots(value) { return !String(value || "").trim() || /^[.…\\s]+$/.test(String(value).trim()); }
+
+async function transcribeChunk(blob, filename, prompt, language) {
+  for (let retry = 0; ; retry++) {
+    const fd = new FormData();
+    fd.append("file", blob, filename);
+    fd.append("model", "whisper-large-v3-turbo");
+    fd.append("response_format", "verbose_json");
+    fd.append("timestamp_granularities[]", "segment");
+    fd.append("temperature", "0");
+    if (language) fd.append("language", language);
+    if (prompt) fd.append("prompt", prompt);
+    const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST", headers: { Authorization: "Bearer " + $("#key").value.trim() }, body: fd
+    });
+    if (res.status === 429 && retry < 3) {
+      await new Promise(resolve => setTimeout(resolve, 3000 * (retry + 1)));
+      continue;
+    }
+    if (!res.ok) {
+      let message = "Erreur " + res.status;
+      try { const j = await res.json(); if (j.error && j.error.message) message += " : " + j.error.message; } catch (e) {}
+      throw new Error(message);
+    }
+    return await res.json();
+  }
+}
+
 function applyGloss(text) {
   let t = text;
   for (const line of $("#gloss").value.split("\n")) {
@@ -235,57 +280,81 @@ $("#go").addEventListener("click", async () => {
     say("Préparation de l’audio…");
     const audio = await toWav(file);
     trainingWavBlob = audio.blob;
+    const fullBuffer = await audio.blob.arrayBuffer();
     const wavBytes = audio.blob.size;
-    const wavDuration = wavBytes > 44 ? (wavBytes - 44) / (16000 * 2) : 0;
-    const wavView = new DataView(await audio.blob.arrayBuffer());
-    let peak = 0;
-    for (let offset = 44; offset + 1 < wavBytes; offset += 2) peak = Math.max(peak, Math.abs(wavView.getInt16(offset, true)) / 32768);
-    $("#techWav").textContent = "WAV envoyé : " + (wavBytes / 1024).toFixed(1) + " Ko ; durée : " + wavDuration.toFixed(2) + " s ; mono, 16 kHz.";
-    $("#techPeak").textContent = "Volume maximum détecté : " + peak.toFixed(4) + (peak === 0 ? " (silence numérique)" : "");
-    say("Transcription en cours…");
-    const fd = new FormData();
-    fd.append("file", audio.blob, audio.filename);
-    fd.append("model", "whisper-large-v3-turbo");
-    fd.append("response_format", "verbose_json");
-    fd.append("timestamp_granularities[]", "segment");
-    fd.append("temperature", "0");
-    if ($("#lang").value) fd.append("language", $("#lang").value);
-    const glossaryTerms = $("#gloss").value.split("\n").map(line => {
+    const totalFrames = Math.floor((wavBytes - 44) / 2);
+    const totalDuration = totalFrames / 16000;
+    const chunkFrames = 30 * 16000;
+    const totalChunks = Math.ceil(totalFrames / chunkFrames);
+    const glossaryTerms = $("#gloss").value.split("\\n").map(line => {
       const eq = line.indexOf("=");
-      return (eq >= 0 ? line.slice(eq + 1) : line).trim();
+      return (eq >= 0 ? line.slice(eq + 1) : line).trim().replace(/=/g, "");
     }).filter(Boolean);
     const prompt = glossaryTerms.join(", ").replace(/=/g, "").slice(0, 190);
+    const language = $("#lang").value;
+    $("#techWav").textContent = "WAV source : " + (wavBytes / 1024).toFixed(1) + " Ko ; durée : " + totalDuration.toFixed(2) + " s ; mono, 16 kHz.";
     $("#techPrompt").textContent = "Prompt envoyé : " + (prompt || "aucun (paramètre omis)");
-    if (prompt) fd.append("prompt", prompt);
-    const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method: "POST", headers: { Authorization: "Bearer " + key }, body: fd
-    });
-    if (!res.ok) {
-      let m = "Erreur " + res.status;
-      try { const j = await res.json(); if (j.error && j.error.message) m += " : " + j.error.message; } catch (e) {}
-      throw new Error(m);
-    }
-    const data = await res.json();
-    const rawText = typeof data.text === "string" ? data.text : "";
-    const fullText = rawText.trim();
-    const receivedSegments = Array.isArray(data.segments) ? data.segments : [];
-    $("#techSegments").textContent = "Segments reçus : " + receivedSegments.length;
-    $("#techText").value = rawText;
-    const rawSegments = receivedSegments.filter(s => typeof s.text === "string" && s.text.trim());
-    if (!fullText || !rawSegments.length) {
-      segs = [];
+    $("#techChunks").textContent = "";
+    $("#techText").value = "";
+    $("#techSegments").textContent = "Segments reçus : 0";
+    segs = [];
+    let allRawText = "";
+    let totalPeak = 0;
+    const chunkDetails = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const firstFrame = i * chunkFrames;
+      const lastFrame = Math.min(totalFrames, firstFrame + chunkFrames);
+      const chunkStart = firstFrame / 16000;
+      const chunk = wavChunk(fullBuffer, firstFrame, lastFrame);
+      totalPeak = Math.max(totalPeak, chunk.peak);
+      say("Morceau " + (i + 1) + " sur " + totalChunks + " — transcription en cours…");
+      const data = await transcribeChunk(chunk.blob, "audio-" + (i + 1) + ".wav", prompt, language);
+      const rawText = typeof data.text === "string" ? data.text : "";
+      allRawText += (allRawText ? "\\n\\n" : "") + "[Morceau " + (i + 1) + " — " + chunkStart.toFixed(2) + " s]\\n" + rawText;
+      const received = Array.isArray(data.segments) ? data.segments : [];
+      const cleanText = rawText.trim();
+      if (isOnlyDots(cleanText)) {
+        segs.push({
+          start: chunkStart, end: lastFrame / 16000, orig: "", text: "",
+          wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null
+        });
+      } else {
+        const valid = received.filter(s => typeof s.text === "string" && s.text.trim() && !isOnlyDots(s.text));
+        if (valid.length) {
+          for (const s of valid) {
+            const original = s.text.trim();
+            const relativeStart = Math.max(0, Number(s.start) || 0);
+            const relativeEnd = Math.max(relativeStart + 0.05, Number(s.end) || relativeStart + 1);
+            const avg = Number(s.avg_logprob), silence = Number(s.no_speech_prob), compression = Number(s.compression_ratio);
+            const review = (Number.isFinite(avg) && avg < -1) || (Number.isFinite(silence) && silence > 0.6) || (Number.isFinite(compression) && compression > 2.4);
+            segs.push({
+              start: chunkStart + relativeStart,
+              end: Math.min(lastFrame / 16000, chunkStart + relativeEnd),
+              orig: original, text: applyGloss(original), wolof: false, review,
+              avg_logprob: Number.isFinite(avg) ? avg : null,
+              no_speech_prob: Number.isFinite(silence) ? silence : null,
+              compression_ratio: Number.isFinite(compression) ? compression : null
+            });
+          }
+        } else {
+          segs.push({
+            start: chunkStart, end: lastFrame / 16000, orig: cleanText,
+            text: applyGloss(cleanText), wolof: false, review: true,
+            avg_logprob: null, no_speech_prob: null, compression_ratio: null
+          });
+        }
+      }
+      chunkDetails.push("Morceau " + (i + 1) + " : " + chunk.duration.toFixed(2) + " s ; volume max " + chunk.peak.toFixed(4) + " ; texte brut : " + (rawText || "[vide]"));
+      $("#techChunks").textContent = chunkDetails.join("\\n");
+      $("#techText").value = allRawText;
+      $("#techSegments").textContent = "Segments reçus : " + segs.length + " (après " + (i + 1) + "/" + totalChunks + " morceaux)";
+      $("#techPeak").textContent = "Volume maximum détecté (tous les morceaux) : " + totalPeak.toFixed(4) + (totalPeak === 0 ? " (silence numérique)" : "");
+      sortSegments();
       render();
-      throw new Error(!fullText
-        ? "Groq a renvoyé un texte vide. Vérifie le volume du WAV et écoute le fichier original."
-        : "Groq a renvoyé du texte, mais aucun segment horodaté. Réessaie avec ce fichier.");
     }
-    if (rawSegments.length) {
-      segs = rawSegments.map(s => {
-        const o = s.text.trim();
-        const avg = Number(s.avg_logprob), silence = Number(s.no_speech_prob), compression = Number(s.compression_ratio);
-        const review = (Number.isFinite(avg) && avg < -1) || (Number.isFinite(silence) && silence > 0.6) || (Number.isFinite(compression) && compression > 2.4);
-        return { start: Number(s.start) || 0, end: Number(s.end) || Math.max(1, Number(s.start) + 1), orig: o, text: applyGloss(o), wolof: false, review, avg_logprob: Number.isFinite(avg) ? avg : null, no_speech_prob: Number.isFinite(silence) ? silence : null, compression_ratio: Number.isFinite(compression) ? compression : null };
-      });
+    if (!segs.length) {
+      render();
+      throw new Error("Groq n’a fourni aucun segment exploitable.");
     }
     render();
     say(segs.length + " lignes trouvées. Corrige ce qui est faux, puis exporte.");
