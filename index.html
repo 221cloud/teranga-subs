@@ -216,20 +216,22 @@ $("#go").addEventListener("click", async () => {
       throw new Error(m);
     }
     const data = await res.json();
-    const rawSegments = (data.segments || []).filter(s => s.text && s.text.trim());
+    const rawSegments = (data.segments || []).filter(s => typeof s.text === "string" && s.text.trim());
+    const fullText = typeof data.text === "string" ? data.text.trim() : "";
     if (rawSegments.length) {
       segs = rawSegments.map(s => {
         const o = s.text.trim();
-        return { start: s.start, end: s.end, orig: o, text: applyGloss(o) };
+        return { start: Number(s.start) || 0, end: Number(s.end) || Math.max(1, Number(s.start) + 1), orig: o, text: applyGloss(o) };
       });
-    } else if (data.text && data.text.trim()) {
-      const o = data.text.trim();
-      const duration = Number.isFinite($( "#vid" ).duration) ? $( "#vid" ).duration : 7;
-      segs = [{ start: 0, end: Math.max(1, duration), orig: o, text: applyGloss(o) }];
+    } else if (fullText) {
+      const duration = Number.isFinite($("#vid").duration) ? $("#vid").duration : 7;
+      segs = [{ start: 0, end: Math.max(1, duration), orig: fullText, text: applyGloss(fullText) }];
     } else {
       segs = [];
       render();
-      throw new Error("Groq a reçu l’audio, mais n’a reconnu aucune parole. Vérifie que le son est assez fort, puis réessaie en détection automatique (français + wolof).");
+      const count = Array.isArray(data.segments) ? data.segments.length : 0;
+      const types = audio.blob.type || "type inconnu";
+      throw new Error("Réponse Groq vide (segments reçus : " + count + "; audio envoyé : " + types + "; taille : " + Math.round(audio.blob.size / 1024) + " Ko). Le son extrait ne contient peut-être pas la voix.");
     }
     render();
     say(segs.length + " lignes trouvées. Corrige ce qui est faux, puis exporte.");
