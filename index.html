@@ -74,8 +74,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 
 <section>
 <h2>2. Texte à corriger</h2>
-<p class="hint">Touche l’heure d’une ligne pour y aller dans la vidéo. La ligne en cours de lecture est surlignée.</p>
-<div class="actions"><button id="nextReview" class="alt" disabled>Aller à la prochaine ligne à vérifier</button></div>
+<p class="hint">Corrige le texte et les temps en secondes. La ligne en cours de lecture est surlignée.</p>
+<div class="actions"><button id="addLine" class="alt" disabled>Ajouter une ligne ici</button><button id="nextReview" class="alt" disabled>Aller à la prochaine ligne à vérifier</button></div>
 <div id="list"><p class="hint">Rien à corriger pour le moment.</p></div>
 </section>
 
@@ -101,6 +101,7 @@ let segs = [];
 let file = null;
 let trainingWavBlob = null;
 let nextReviewIndex = -1;
+let clipPlayback = null;
 
 for (const id of ["key", "lang", "maxlen", "gloss"]) {
   const el = $("#" + id), saved = store.get("st_" + id);
@@ -248,6 +249,7 @@ $("#go").addEventListener("click", async () => {
     fd.append("response_format", "verbose_json");
     fd.append("timestamp_granularities[]", "segment");
     fd.append("temperature", "0");
+    if ($("#lang").value) fd.append("language", $("#lang").value);
     const glossaryTerms = $("#gloss").value.split("\n").map(line => {
       const eq = line.indexOf("=");
       return (eq >= 0 ? line.slice(eq + 1) : line).trim();
@@ -302,35 +304,81 @@ function fmt(t, comma) {
 
 function size(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
 
+function sortSegments() { segs.sort((a, b) => a.start - b.start || a.end - b.end); }
+function playClip(index, repeat) {
+  const s = segs[index], v = $("#vid");
+  if (!s || !file) return;
+  clipPlayback = { index, repeat };
+  v.pause(); v.currentTime = s.start;
+  v.play().catch(() => { clipPlayback = null; render(); say("Impossible de lire ce passage.", true); });
+  render();
+}
 function render() {
-  const list = $("#list");
-  list.textContent = "";
+  const list = $("#list"); list.textContent = "";
   segs.forEach((s, i) => {
-    const row = document.createElement("div"); row.className = "row" + (s.review ? " review" : ""); row.id = "r" + i;
-    const b = document.createElement("button"); b.className = "t"; b.textContent = fmt(s.start).slice(3, 8);
-    b.addEventListener("click", () => { const v = $("#vid"); v.currentTime = s.start; v.play(); });
+    if (!s.text.trim() || s.review) s.wolof = true;
+    const row = document.createElement("div");
+    row.className = "row" + (s.review ? " review" : ""); row.id = "r" + i;
     const edit = document.createElement("div"); edit.style.flex = "1";
-    const ta = document.createElement("textarea"); ta.value = s.text; ta.rows = 1;
-    ta.addEventListener("input", () => { s.text = ta.value; size(ta); });
-    edit.append(ta);
+    const times = document.createElement("div"); times.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px";
+    const startInput = document.createElement("input"); startInput.type = "number"; startInput.min = "0"; startInput.step = "0.01"; startInput.value = s.start.toFixed(2); startInput.title = "Début en secondes"; startInput.setAttribute("aria-label", "Début en secondes");
+    const endInput = document.createElement("input"); endInput.type = "number"; endInput.min = "0"; endInput.step = "0.01"; endInput.value = s.end.toFixed(2); endInput.title = "Fin en secondes"; endInput.setAttribute("aria-label", "Fin en secondes");
+    for (const inp of [startInput, endInput]) inp.style.cssText = "width:92px;padding:5px;border:1px solid var(--line);border-radius:7px;font:13px Figtree";
+    startInput.addEventListener("change", () => {
+      const value = Number(startInput.value);
+      if (!Number.isFinite(value) || value < 0) { render(); return; }
+      s.start = value; if (s.end <= s.start) s.end = s.start + 0.1;
+      sortSegments(); render();
+    });
+    endInput.addEventListener("change", () => {
+      const value = Number(endInput.value);
+      if (!Number.isFinite(value) || value <= s.start) { render(); return; }
+      s.end = value; sortSegments(); render();
+    });
+    times.append(startInput, document.createTextNode("→"), endInput);
+    const ta = document.createElement("textarea"); ta.value = s.text; ta.rows = 1; ta.placeholder = "Écris ici ce que tu entends";
+    ta.addEventListener("input", () => { s.text = ta.value; if (!s.text.trim()) s.wolof = true; size(ta); });
+    edit.append(times, ta);
     if (s.review) { const note = document.createElement("div"); note.className = "review-note"; note.textContent = "à vérifier"; edit.append(note); }
     const checkLabel = document.createElement("label"); checkLabel.className = "wolof-check";
     const check = document.createElement("input"); check.type = "checkbox"; check.checked = !!s.wolof;
     check.addEventListener("change", () => { s.wolof = check.checked; });
     checkLabel.append(check, document.createTextNode("wolof")); edit.append(checkLabel);
-    row.append(b, edit); list.append(row); size(ta);
+    const controls = document.createElement("div"); controls.style.cssText = "display:flex;flex-direction:column;gap:5px";
+    const listen = document.createElement("button"); listen.className = "t"; listen.textContent = "Écouter"; listen.addEventListener("click", () => playClip(i, false));
+    const repeat = document.createElement("button"); repeat.className = "t"; repeat.textContent = clipPlayback && clipPlayback.index === i && clipPlayback.repeat ? "Arrêter" : "Répéter";
+    repeat.addEventListener("click", () => {
+      if (clipPlayback && clipPlayback.index === i && clipPlayback.repeat) { clipPlayback = null; $("#vid").pause(); render(); }
+      else playClip(i, true);
+    });
+    controls.append(listen, repeat); row.append(edit, controls); list.append(row); size(ta);
   });
   for (const id of ["srt", "txt", "json", "nextReview"]) $("#" + id).disabled = !segs.length;
+  $("#addLine").disabled = !file;
   $("#training").disabled = !segs.length || !trainingWavBlob;
 }
-
 $("#vid").addEventListener("timeupdate", () => {
-  const t = $("#vid").currentTime;
+  const v = $("#vid"), t = v.currentTime;
+  if (clipPlayback) {
+    const clip = segs[clipPlayback.index];
+    if (!clip || t >= clip.end) {
+      if (clipPlayback && clipPlayback.repeat && clip) { v.currentTime = clip.start; v.play().catch(() => {}); }
+      else { clipPlayback = null; v.pause(); render(); }
+    }
+  }
   const idx = segs.findIndex(s => t >= s.start && t < s.end);
   document.querySelectorAll(".row.on").forEach(r => r.classList.remove("on"));
   if (idx >= 0) $("#r" + idx).classList.add("on");
 });
 
+$("#addLine").addEventListener("click", () => {
+  const start = Math.max(0, $("#vid").currentTime || 0);
+  segs.push({ start, end: start + 3, orig: "", text: "", wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null });
+  sortSegments(); render();
+  const idx = segs.findIndex(s => s.start === start && !s.orig && !s.text);
+  const row = $("#r" + Math.max(0, idx));
+  if (row) { row.scrollIntoView({ behavior: "smooth", block: "center" }); const ta = row.querySelector("textarea"); if (ta) ta.focus(); }
+});
 $("#nextReview").addEventListener("click", () => {
   if (!segs.length) return;
   const startAt = nextReviewIndex + 1; let idx = -1;
@@ -363,22 +411,26 @@ function save(name, content, type) {
 const base = () => (file ? file.name.replace(/\.[^.]+$/, "") : "sous-titres");
 
 $("#srt").addEventListener("click", () => {
+  sortSegments();
   const n = parseInt($("#maxlen").value, 10) || 32;
   const out = segs.map((s, i) => (i + 1) + "\n" + fmt(s.start, true) + " --> " + fmt(s.end, true) + "\n" + wrap(s.text, n) + "\n").join("\n");
   save(base() + ".srt", out, "application/x-subrip");
 });
 
 $("#txt").addEventListener("click", async () => {
+  sortSegments();
   try { await navigator.clipboard.writeText(segs.map(s => s.text).join("\n")); say("Texte copié."); }
   catch (e) { say("Impossible de copier. Utilise le SRT à la place.", true); }
 });
 
 $("#json").addEventListener("click", () => {
+  sortSegments();
   const corrections = segs.map(s => ({ debut: s.start, fin: s.end, texte_origine: s.orig, texte_corrige: s.text, wolof: !!s.wolof }));
   save(base() + "-corrections.json", JSON.stringify(corrections, null, 2), "application/json");
 });
 $("#training").addEventListener("click", () => {
   if (!trainingWavBlob) return;
+  sortSegments();
   const stem = base() + "-corrections";
   const wavUrl = URL.createObjectURL(trainingWavBlob);
   const a = document.createElement("a"); a.href = wavUrl; a.download = stem + ".wav";
