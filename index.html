@@ -118,19 +118,65 @@ function encodeWav(samples, rate) {
   return new Blob([buf], { type: "audio/wav" });
 }
 
+async function recordVideoAudio(f) {
+  if (!f.type.startsWith("video/")) throw new Error("Le format audio de ce fichier n’est pas reconnu. Essaie un fichier MP3 ou M4A.");
+  if (!window.MediaRecorder) throw new Error("Safari ne peut pas convertir cette vidéo automatiquement. Dans Photos, partage la vidéo puis choisis « Options » et « Le plus compatible », ou exporte-la en MP4.");
+  const v = $("#vid");
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !v.src) throw new Error("Safari ne peut pas lire la piste audio de cette vidéo.");
+  const ac = new AC();
+  let recorder;
+  try {
+    await ac.resume();
+    const source = ac.createMediaElementSource(v);
+    const destination = ac.createMediaStreamDestination();
+    source.connect(destination);
+    const types = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
+    const mime = types.find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    recorder = mime ? new MediaRecorder(destination.stream, { mimeType: mime }) : new MediaRecorder(destination.stream);
+    const chunks = [];
+    const finished = new Promise((resolve, reject) => {
+      recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+      recorder.onerror = () => reject(new Error("La conversion audio a échoué dans Safari. Essaie d’enregistrer la vidéo en format MP4."));
+      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || mime || "audio/mp4" }));
+    });
+    v.pause();
+    v.currentTime = 0;
+    if (v.readyState < 1) await new Promise((resolve, reject) => {
+      v.addEventListener("loadedmetadata", resolve, { once: true });
+      v.addEventListener("error", () => reject(new Error("Safari ne parvient pas à lire cette vidéo.")), { once: true });
+    });
+    if (v.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
+    recorder.start(250);
+    v.onended = () => { if (recorder.state !== "inactive") recorder.stop(); };
+    await v.play();
+    const blob = await finished;
+    if (!blob.size) throw new Error("Aucun son n’a pu être extrait de cette vidéo.");
+    const ext = blob.type.includes("webm") ? "webm" : "mp4";
+    return { blob, filename: "audio." + ext };
+  } finally {
+    v.pause();
+    v.onended = null;
+    if (ac.close) await ac.close().catch(() => {});
+  }
+}
+
 async function toWav(f) {
   const AC = window.AudioContext || window.webkitAudioContext;
   const ac = new AC();
   let dec;
   try { dec = await ac.decodeAudioData(await f.arrayBuffer()); }
-  catch (e) { throw new Error("Ce fichier n’a pas pu être lu. Essaie avec une vidéo plus légère ou exporte l’audio en MP3."); }
+  catch (e) {
+    if (f.type.startsWith("video/")) return await recordVideoAudio(f);
+    throw new Error("Ce fichier audio n’a pas pu être lu. Essaie un fichier MP3 ou M4A.");
+  }
   finally { if (ac.close) ac.close(); }
   if (dec.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
   const off = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
   const src = off.createBufferSource();
   src.buffer = dec; src.connect(off.destination); src.start();
   const out = await off.startRendering();
-  return encodeWav(out.getChannelData(0), 16000);
+  return { blob: encodeWav(out.getChannelData(0), 16000), filename: "audio.wav" };
 }
 
 function applyGloss(text) {
@@ -152,10 +198,10 @@ $("#go").addEventListener("click", async () => {
   btn.disabled = true;
   try {
     say("Préparation de l’audio…");
-    const wav = await toWav(file);
+    const audio = await toWav(file);
     say("Transcription en cours…");
     const fd = new FormData();
-    fd.append("file", wav, "audio.wav");
+    fd.append("file", audio.blob, audio.filename);
     fd.append("model", "whisper-large-v3-turbo");
     fd.append("response_format", "verbose_json");
     fd.append("timestamp_granularities[]", "segment");
