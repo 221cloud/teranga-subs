@@ -121,16 +121,31 @@ function encodeWav(samples, rate) {
 async function recordVideoAudio(f) {
   if (!f.type.startsWith("video/")) throw new Error("Le format audio de ce fichier n’est pas reconnu. Essaie un fichier MP3 ou M4A.");
   if (!window.MediaRecorder) throw new Error("Safari ne peut pas convertir cette vidéo automatiquement. Dans Photos, partage la vidéo puis choisis « Options » et « Le plus compatible », ou exporte-la en MP4.");
-  const v = $("#vid");
+  // Utiliser un nouvel élément vidéo à chaque extraction : Safari n'autorise
+  // qu'un seul createMediaElementSource() par élément vidéo.
+  const v = document.createElement("video");
+  const objectUrl = URL.createObjectURL(f);
+  v.src = objectUrl;
+  v.preload = "auto";
+  v.playsInline = true;
+  v.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+  document.body.appendChild(v);
   const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC || !v.src) throw new Error("Safari ne peut pas lire la piste audio de cette vidéo.");
+  if (!AC) throw new Error("Safari ne peut pas lire la piste audio de cette vidéo.");
   const ac = new AC();
   let recorder;
   try {
+    await new Promise((resolve, reject) => {
+      if (v.readyState >= 1) return resolve();
+      v.addEventListener("loadedmetadata", resolve, { once: true });
+      v.addEventListener("error", () => reject(new Error("Safari ne parvient pas à lire cette vidéo.")), { once: true });
+    });
+    if (v.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
     await ac.resume();
     const source = ac.createMediaElementSource(v);
     const destination = ac.createMediaStreamDestination();
     source.connect(destination);
+    source.connect(ac.destination);
     const types = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
     const mime = types.find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
     recorder = mime ? new MediaRecorder(destination.stream, { mimeType: mime }) : new MediaRecorder(destination.stream);
@@ -140,13 +155,6 @@ async function recordVideoAudio(f) {
       recorder.onerror = () => reject(new Error("La conversion audio a échoué dans Safari. Essaie d’enregistrer la vidéo en format MP4."));
       recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || mime || "audio/mp4" }));
     });
-    v.pause();
-    v.currentTime = 0;
-    if (v.readyState < 1) await new Promise((resolve, reject) => {
-      v.addEventListener("loadedmetadata", resolve, { once: true });
-      v.addEventListener("error", () => reject(new Error("Safari ne parvient pas à lire cette vidéo.")), { once: true });
-    });
-    if (v.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
     recorder.start(250);
     v.onended = () => { if (recorder.state !== "inactive") recorder.stop(); };
     await v.play();
@@ -157,6 +165,8 @@ async function recordVideoAudio(f) {
   } finally {
     v.pause();
     v.onended = null;
+    v.remove();
+    URL.revokeObjectURL(objectUrl);
     if (ac.close) await ac.close().catch(() => {});
   }
 }
@@ -206,7 +216,12 @@ $("#go").addEventListener("click", async () => {
     fd.append("response_format", "verbose_json");
     fd.append("timestamp_granularities[]", "segment");
     fd.append("temperature", "0");
-    if ($("#lang").value) fd.append("language", $("#lang").value);
+    if ($("#lang").value) {
+      fd.append("language", $("#lang").value);
+    } else {
+      // Indiquer le mélange de langues sans forcer Whisper à choisir le français seul.
+      fd.append("prompt", "La vidéo contient principalement du français avec des passages en wolof. Transcris fidèlement les paroles dans leur langue d'origine. Ne traduis pas les passages en wolof et ne les remplace pas par de l'anglais.");
+    }
     const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST", headers: { Authorization: "Bearer " + key }, body: fd
     });
