@@ -30,6 +30,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 #status.err{color:var(--red)}
 .row{display:flex;gap:8px;align-items:flex-start;padding:8px;border-radius:10px;border-left:5px solid transparent}
 .row.on{background:#FFF7D6;border-left-color:var(--yellow)}
+.row.review{background:#FFF1E5;border-left-color:#D97706}
+.review-note{font-size:12px;color:#A34B00;font-weight:600;margin:2px 0 0}
+.wolof-check{display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;color:var(--muted);margin:4px 0 0}
+.wolof-check input{accent-color:var(--green)}
 .row .t{flex:0 0 auto;background:#fff;color:var(--green);border:1px solid var(--line);padding:6px 8px;font-size:13px}
 .row textarea{flex:1;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;resize:none;overflow:hidden;color:var(--ink);background:#fff}
 .hint{font-size:14px;color:var(--muted)}
@@ -63,6 +67,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <section>
 <h2>2. Texte à corriger</h2>
 <p class="hint">Touche l’heure d’une ligne pour y aller dans la vidéo. La ligne en cours de lecture est surlignée.</p>
+<div class="actions"><button id="nextReview" class="alt" disabled>Aller à la prochaine ligne à vérifier</button></div>
 <div id="list"><p class="hint">Rien à corriger pour le moment.</p></div>
 </section>
 
@@ -72,6 +77,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <button id="srt" class="alt" disabled>Télécharger le SRT</button>
 <button id="txt" class="alt" disabled>Copier le texte</button>
 <button id="json" class="alt" disabled>Télécharger mes corrections</button>
+<button id="training" class="alt" disabled>Exporter pour l’entraînement</button>
 </div>
 <p class="hint">Le fichier de corrections garde le texte d’origine et ta version corrigée : il servira plus tard à améliorer la reconnaissance du wolof.</p>
 </section>
@@ -85,6 +91,8 @@ const store = {
 };
 let segs = [];
 let file = null;
+let trainingWavBlob = null;
+let nextReviewIndex = -1;
 
 for (const id of ["key", "lang", "maxlen", "gloss"]) {
   const el = $("#" + id), saved = store.get("st_" + id);
@@ -171,20 +179,28 @@ async function recordVideoAudio(f) {
   }
 }
 
-async function toWav(f) {
+async function blobToWav(blob) {
   const AC = window.AudioContext || window.webkitAudioContext;
   const ac = new AC();
-  let dec;
-  try { dec = await ac.decodeAudioData(await f.arrayBuffer()); }
-  catch (e) {
-    if (f.type.startsWith("video/")) return await recordVideoAudio(f);
-    throw new Error("Ce fichier audio n’a pas pu être lu. Essaie un fichier MP3 ou M4A.");
-  }
-  finally { if (ac.close) ac.close(); }
-  if (dec.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
-  const off = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
-  const src = off.createBufferSource();
-  src.buffer = dec; src.connect(off.destination); src.start();
+  let decoded;
+  try { decoded = await ac.decodeAudioData(await blob.arrayBuffer()); }
+  finally { if (ac.close) await ac.close().catch(() => {}); }
+  if (decoded.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
+  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
+  const rendered = await off.startRendering();
+  return encodeWav(rendered.getChannelData(0), 16000);
+}
+async function toWav(f) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC(); let decoded = null;
+  try { decoded = await ac.decodeAudioData(await f.arrayBuffer()); }
+  catch (e) { if (!f.type.startsWith("video/")) throw new Error("Ce fichier audio n’a pas pu être lu. Essaie un fichier MP3 ou M4A."); }
+  finally { if (ac.close) await ac.close().catch(() => {}); }
+  if (!decoded) { const extracted = await recordVideoAudio(f); return { blob: await blobToWav(extracted.blob), filename: "audio.wav" }; }
+  if (decoded.duration > 780) throw new Error("La vidéo dépasse 13 minutes. Découpe-la d’abord.");
+  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
   const out = await off.startRendering();
   return { blob: encodeWav(out.getChannelData(0), 16000), filename: "audio.wav" };
 }
@@ -216,12 +232,11 @@ $("#go").addEventListener("click", async () => {
     fd.append("response_format", "verbose_json");
     fd.append("timestamp_granularities[]", "segment");
     fd.append("temperature", "0");
-    if ($("#lang").value) {
-      fd.append("language", $("#lang").value);
-    } else {
-      // Indiquer le mélange de langues sans forcer Whisper à choisir le français seul.
-      fd.append("prompt", "La vidéo contient principalement du français avec des passages en wolof. Transcris fidèlement les paroles dans leur langue d'origine. Ne traduis pas les passages en wolof et ne les remplace pas par de l'anglais.");
-    }
+    if ($("#lang").value) fd.append("language", $("#lang").value);
+    const glossary = $("#gloss").value.split("\n").map(x => x.trim()).filter(Boolean);
+    const guidance = $("#lang").value ? "" : "La vidéo peut contenir du français mélangé au wolof.";
+    const prompt = [guidance, glossary.length ? "Orthographes à privilégier : " + glossary.join("; ") : ""].filter(Boolean).join(" ");
+    if (prompt) fd.append("prompt", prompt.slice(0, 900));
     const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST", headers: { Authorization: "Bearer " + key }, body: fd
     });
@@ -230,17 +245,20 @@ $("#go").addEventListener("click", async () => {
       try { const j = await res.json(); if (j.error && j.error.message) m += " : " + j.error.message; } catch (e) {}
       throw new Error(m);
     }
+    trainingWavBlob = audio.blob;
     const data = await res.json();
     const rawSegments = (data.segments || []).filter(s => typeof s.text === "string" && s.text.trim());
     const fullText = typeof data.text === "string" ? data.text.trim() : "";
     if (rawSegments.length) {
       segs = rawSegments.map(s => {
         const o = s.text.trim();
-        return { start: Number(s.start) || 0, end: Number(s.end) || Math.max(1, Number(s.start) + 1), orig: o, text: applyGloss(o) };
+        const avg = Number(s.avg_logprob), silence = Number(s.no_speech_prob), compression = Number(s.compression_ratio);
+        const review = (Number.isFinite(avg) && avg < -1) || (Number.isFinite(silence) && silence > 0.6) || (Number.isFinite(compression) && compression > 2.4);
+        return { start: Number(s.start) || 0, end: Number(s.end) || Math.max(1, Number(s.start) + 1), orig: o, text: applyGloss(o), wolof: false, review, avg_logprob: Number.isFinite(avg) ? avg : null, no_speech_prob: Number.isFinite(silence) ? silence : null, compression_ratio: Number.isFinite(compression) ? compression : null };
       });
     } else if (fullText) {
       const duration = Number.isFinite($("#vid").duration) ? $("#vid").duration : 7;
-      segs = [{ start: 0, end: Math.max(1, duration), orig: fullText, text: applyGloss(fullText) }];
+      segs = [{ start: 0, end: Math.max(1, duration), orig: fullText, text: applyGloss(fullText), wolof: false, review: false, avg_logprob: null, no_speech_prob: null, compression_ratio: null }];
     } else {
       segs = [];
       render();
@@ -269,14 +287,22 @@ function render() {
   const list = $("#list");
   list.textContent = "";
   segs.forEach((s, i) => {
-    const row = document.createElement("div"); row.className = "row"; row.id = "r" + i;
+    const row = document.createElement("div"); row.className = "row" + (s.review ? " review" : ""); row.id = "r" + i;
     const b = document.createElement("button"); b.className = "t"; b.textContent = fmt(s.start).slice(3, 8);
     b.addEventListener("click", () => { const v = $("#vid"); v.currentTime = s.start; v.play(); });
+    const edit = document.createElement("div"); edit.style.flex = "1";
     const ta = document.createElement("textarea"); ta.value = s.text; ta.rows = 1;
     ta.addEventListener("input", () => { s.text = ta.value; size(ta); });
-    row.append(b, ta); list.append(row); size(ta);
+    edit.append(ta);
+    if (s.review) { const note = document.createElement("div"); note.className = "review-note"; note.textContent = "à vérifier"; edit.append(note); }
+    const checkLabel = document.createElement("label"); checkLabel.className = "wolof-check";
+    const check = document.createElement("input"); check.type = "checkbox"; check.checked = !!s.wolof;
+    check.addEventListener("change", () => { s.wolof = check.checked; });
+    checkLabel.append(check, document.createTextNode("wolof")); edit.append(checkLabel);
+    row.append(b, edit); list.append(row); size(ta);
   });
-  for (const id of ["srt", "txt", "json"]) $("#" + id).disabled = !segs.length;
+  for (const id of ["srt", "txt", "json", "nextReview"]) $("#" + id).disabled = !segs.length;
+  $("#training").disabled = !segs.length || !trainingWavBlob;
 }
 
 $("#vid").addEventListener("timeupdate", () => {
@@ -286,6 +312,18 @@ $("#vid").addEventListener("timeupdate", () => {
   if (idx >= 0) $("#r" + idx).classList.add("on");
 });
 
+$("#nextReview").addEventListener("click", () => {
+  if (!segs.length) return;
+  const startAt = nextReviewIndex + 1; let idx = -1;
+  for (let offset = 0; offset < segs.length; offset++) {
+    const candidate = (startAt + offset) % segs.length;
+    if (segs[candidate].review) { idx = candidate; break; }
+  }
+  if (idx < 0) { say("Aucune autre ligne signalée comme douteuse."); return; }
+  nextReviewIndex = idx;
+  const row = $("#r" + idx); row.scrollIntoView({ behavior: "smooth", block: "center" });
+  const textarea = row.querySelector("textarea"); if (textarea) textarea.focus();
+});
 function wrap(text, n) {
   const words = text.split(/\s+/).filter(Boolean), lines = [];
   let cur = "";
@@ -317,8 +355,18 @@ $("#txt").addEventListener("click", async () => {
 });
 
 $("#json").addEventListener("click", () => {
-  const diff = segs.filter(s => s.text !== s.orig).map(s => ({ debut: s.start, fin: s.end, avant: s.orig, apres: s.text }));
-  save(base() + "-corrections.json", JSON.stringify(diff, null, 2), "application/json");
+  const corrections = segs.map(s => ({ debut: s.start, fin: s.end, texte_origine: s.orig, texte_corrige: s.text, wolof: !!s.wolof }));
+  save(base() + "-corrections.json", JSON.stringify(corrections, null, 2), "application/json");
+});
+$("#training").addEventListener("click", () => {
+  if (!trainingWavBlob) return;
+  const stem = base() + "-corrections";
+  const wavUrl = URL.createObjectURL(trainingWavBlob);
+  const a = document.createElement("a"); a.href = wavUrl; a.download = stem + ".wav";
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(wavUrl), 1000);
+  const corrections = segs.map(s => ({ debut: s.start, fin: s.end, texte_origine: s.orig, texte_corrige: s.text, wolof: !!s.wolof }));
+  save(stem + ".json", JSON.stringify(corrections, null, 2), "application/json");
 });
 </script>
 </body>
