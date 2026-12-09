@@ -312,43 +312,65 @@ $("#go").addEventListener("click", async () => {
       say("Morceau " + (i + 1) + " sur " + totalChunks + " — transcription en cours…");
       const data = await transcribeChunk(chunk.blob, "audio-" + (i + 1) + ".wav", prompt, language);
       const rawText = typeof data.text === "string" ? data.text : "";
-      allRawText += (allRawText ? "\\n\\n" : "") + "[Morceau " + (i + 1) + " — " + chunkStart.toFixed(2) + " s]\\n" + rawText;
-      const received = Array.isArray(data.segments) ? data.segments : [];
-      totalReceivedSegments += received.length;
-      const cleanText = rawText.trim();
-      if (isOnlyDots(cleanText)) {
-        segs.push({
-          start: chunkStart, end: lastFrame / 16000, orig: "", text: "",
-          wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null
-        });
-      } else {
-        const valid = received.filter(s => typeof s.text === "string" && s.text.trim() && !isOnlyDots(s.text));
-        if (valid.length) {
-          for (const s of valid) {
-            const original = s.text.trim();
-            const relativeStart = Math.max(0, Number(s.start) || 0);
-            const relativeEnd = Math.max(relativeStart + 0.05, Number(s.end) || relativeStart + 1);
-            const avg = Number(s.avg_logprob), silence = Number(s.no_speech_prob), compression = Number(s.compression_ratio);
-            const review = (Number.isFinite(avg) && avg < -1) || (Number.isFinite(silence) && silence > 0.6) || (Number.isFinite(compression) && compression > 2.4);
-            segs.push({
-              start: chunkStart + relativeStart,
-              end: Math.min(lastFrame / 16000, chunkStart + relativeEnd),
-              orig: original, text: applyGloss(original), wolof: false, review,
-              avg_logprob: Number.isFinite(avg) ? avg : null,
-              no_speech_prob: Number.isFinite(silence) ? silence : null,
-              compression_ratio: Number.isFinite(compression) ? compression : null
-            });
-          }
-        } else {
-          segs.push({
-            start: chunkStart, end: lastFrame / 16000, orig: cleanText,
-            text: applyGloss(cleanText), wolof: false, review: true,
-            avg_logprob: null, no_speech_prob: null, compression_ratio: null
-          });
+      let parts = [{ data, startFrame: firstFrame, endFrame: lastFrame, label: "Morceau " + (i + 1) }];
+      if (isOnlyDots(rawText)) {
+        parts = [];
+        const fallbackFrames = 5 * 16000;
+        const fallbackCount = Math.ceil((lastFrame - firstFrame) / fallbackFrames);
+        for (let part = 0; part < fallbackCount; part++) {
+          const partStart = firstFrame + part * fallbackFrames;
+          const partEnd = Math.min(lastFrame, partStart + fallbackFrames);
+          const small = wavChunk(fullBuffer, partStart, partEnd);
+          say("Morceau " + (i + 1) + " sur " + totalChunks + " — reprise " + (part + 1) + " sur " + fallbackCount + " (5 secondes)");
+          const smallData = await transcribeChunk(small.blob, "audio-" + (i + 1) + "-" + (part + 1) + ".wav", prompt, language);
+          parts.push({ data: smallData, startFrame: partStart, endFrame: partEnd, label: "Morceau " + (i + 1) + ", reprise " + (part + 1) + "/" + fallbackCount });
         }
       }
-      chunkDetails.push("Morceau " + (i + 1) + " : " + chunk.duration.toFixed(2) + " s ; volume max " + chunk.peak.toFixed(4) + " ; texte brut : " + (rawText || "[vide]"));
-      $("#techChunks").textContent = chunkDetails.join("\\n");
+      for (const part of parts) {
+        const partData = part.data;
+        const partRawText = typeof partData.text === "string" ? partData.text : "";
+        const partReceived = Array.isArray(partData.segments) ? partData.segments : [];
+        const partStart = part.startFrame / 16000;
+        const partEnd = part.endFrame / 16000;
+        const partAudio = wavChunk(fullBuffer, part.startFrame, part.endFrame);
+        totalPeak = Math.max(totalPeak, partAudio.peak);
+        allRawText += (allRawText ? "\n\n" : "") + "[" + part.label + " — " + partStart.toFixed(2) + " s]\n" + partRawText;
+        totalReceivedSegments += partReceived.length;
+        const cleanText = partRawText.trim();
+        if (isOnlyDots(cleanText)) {
+          segs.push({
+            start: partStart, end: partEnd, orig: "", text: "",
+            wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null
+          });
+        } else {
+          const valid = partReceived.filter(s => typeof s.text === "string" && s.text.trim() && !isOnlyDots(s.text));
+          if (valid.length) {
+            for (const s of valid) {
+              const original = s.text.trim();
+              const relativeStart = Math.max(0, Number(s.start) || 0);
+              const relativeEnd = Math.max(relativeStart + 0.05, Number(s.end) || relativeStart + 1);
+              const avg = Number(s.avg_logprob), silence = Number(s.no_speech_prob), compression = Number(s.compression_ratio);
+              const review = (Number.isFinite(avg) && avg < -1) || (Number.isFinite(silence) && silence > 0.6) || (Number.isFinite(compression) && compression > 2.4);
+              segs.push({
+                start: partStart + relativeStart,
+                end: Math.min(partEnd, partStart + relativeEnd),
+                orig: original, text: applyGloss(original), wolof: false, review,
+                avg_logprob: Number.isFinite(avg) ? avg : null,
+                no_speech_prob: Number.isFinite(silence) ? silence : null,
+                compression_ratio: Number.isFinite(compression) ? compression : null
+              });
+            }
+          } else {
+            segs.push({
+              start: partStart, end: partEnd, orig: cleanText,
+              text: applyGloss(cleanText), wolof: false, review: true,
+              avg_logprob: null, no_speech_prob: null, compression_ratio: null
+            });
+          }
+        }
+        chunkDetails.push(part.label + " : " + ((part.endFrame - part.startFrame) / 16000).toFixed(2) + " s ; volume max " + partAudio.peak.toFixed(4) + " ; texte brut : " + (partRawText || "[vide]"));
+      }
+      $("#techChunks").textContent = chunkDetails.join("\n");
       $("#techText").value = allRawText;
       $("#techSegments").textContent = "Segments reçus de Groq : " + totalReceivedSegments + " (après " + (i + 1) + "/" + totalChunks + " morceaux) ; lignes créées : " + segs.length;
       $("#techPeak").textContent = "Volume maximum détecté (tous les morceaux) : " + totalPeak.toFixed(4) + (totalPeak === 0 ? " (silence numérique)" : "");
