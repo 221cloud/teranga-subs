@@ -301,6 +301,7 @@ $("#go").addEventListener("click", async () => {
     segs = [];
     let allRawText = "";
     let totalPeak = 0;
+    let totalReceivedSegments = 0;
     const chunkDetails = [];
     for (let i = 0; i < totalChunks; i++) {
       const firstFrame = i * chunkFrames;
@@ -313,6 +314,7 @@ $("#go").addEventListener("click", async () => {
       const rawText = typeof data.text === "string" ? data.text : "";
       allRawText += (allRawText ? "\\n\\n" : "") + "[Morceau " + (i + 1) + " — " + chunkStart.toFixed(2) + " s]\\n" + rawText;
       const received = Array.isArray(data.segments) ? data.segments : [];
+      totalReceivedSegments += received.length;
       const cleanText = rawText.trim();
       if (isOnlyDots(cleanText)) {
         segs.push({
@@ -348,7 +350,7 @@ $("#go").addEventListener("click", async () => {
       chunkDetails.push("Morceau " + (i + 1) + " : " + chunk.duration.toFixed(2) + " s ; volume max " + chunk.peak.toFixed(4) + " ; texte brut : " + (rawText || "[vide]"));
       $("#techChunks").textContent = chunkDetails.join("\\n");
       $("#techText").value = allRawText;
-      $("#techSegments").textContent = "Segments reçus : " + segs.length + " (après " + (i + 1) + "/" + totalChunks + " morceaux)";
+      $("#techSegments").textContent = "Segments reçus de Groq : " + totalReceivedSegments + " (après " + (i + 1) + "/" + totalChunks + " morceaux) ; lignes créées : " + segs.length;
       $("#techPeak").textContent = "Volume maximum détecté (tous les morceaux) : " + totalPeak.toFixed(4) + (totalPeak === 0 ? " (silence numérique)" : "");
       sortSegments();
       render();
