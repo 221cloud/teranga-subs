@@ -45,7 +45,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <label for="key">Clé Groq (gratuite sur console.groq.com, reste sur ton appareil)</label>
 <input id="key" type="password" autocomplete="off" placeholder="gsk_...">
 <label for="lang">Langue de la vidéo</label>
-<select id="lang"><option value="fr">Français</option><option value="">Détection automatique</option><option value="en">Anglais</option></select>
+<select id="lang"><option value="">Français + wolof (détection automatique)</option><option value="fr">Français seulement</option><option value="en">Anglais</option></select>
 <label for="maxlen">Longueur maximale d’une ligne (caractères)</label>
 <input id="maxlen" type="number" min="10" max="80" value="32">
 <label for="gloss">Glossaire (une correction par ligne, sous la forme <em>mal écrit = bien écrit</em>)</label>
@@ -88,7 +88,7 @@ let file = null;
 
 for (const id of ["key", "lang", "maxlen", "gloss"]) {
   const el = $("#" + id), saved = store.get("st_" + id);
-  if (saved) el.value = saved;
+  if (saved && !(id === "lang" && saved === "fr")) el.value = saved;
   el.addEventListener("input", () => store.set("st_" + id, el.value));
 }
 
@@ -216,10 +216,21 @@ $("#go").addEventListener("click", async () => {
       throw new Error(m);
     }
     const data = await res.json();
-    segs = (data.segments || []).map(s => {
-      const o = s.text.trim();
-      return { start: s.start, end: s.end, orig: o, text: applyGloss(o) };
-    });
+    const rawSegments = (data.segments || []).filter(s => s.text && s.text.trim());
+    if (rawSegments.length) {
+      segs = rawSegments.map(s => {
+        const o = s.text.trim();
+        return { start: s.start, end: s.end, orig: o, text: applyGloss(o) };
+      });
+    } else if (data.text && data.text.trim()) {
+      const o = data.text.trim();
+      const duration = Number.isFinite($( "#vid" ).duration) ? $( "#vid" ).duration : 7;
+      segs = [{ start: 0, end: Math.max(1, duration), orig: o, text: applyGloss(o) }];
+    } else {
+      segs = [];
+      render();
+      throw new Error("Groq a reçu l’audio, mais n’a reconnu aucune parole. Vérifie que le son est assez fort, puis réessaie en détection automatique (français + wolof).");
+    }
     render();
     say(segs.length + " lignes trouvées. Corrige ce qui est faux, puis exporte.");
   } catch (e) {
