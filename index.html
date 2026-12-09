@@ -61,6 +61,14 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <input id="file" type="file" accept="video/*,audio/*">
 <video id="vid" controls playsinline hidden></video>
 <div class="actions"><button id="go" disabled>Transcrire</button></div>
+<details id="tech"><summary>Détails techniques</summary>
+<p id="techWav" class="hint">WAV envoyé : pas encore disponible.</p>
+<p id="techPrompt" class="hint">Prompt envoyé : aucun.</p>
+<p id="techSegments" class="hint">Segments reçus : —</p>
+<p id="techPeak" class="hint">Volume maximum détecté : —</p>
+<label for="techText">Texte brut complet renvoyé par Groq (champ « text »)</label>
+<textarea id="techText" class="g" readonly placeholder="La réponse Groq apparaîtra ici."></textarea>
+</details>
 <p id="status" role="status">Choisis un fichier pour commencer. Durée maximale : 13 minutes.</p>
 </section>
 
@@ -225,6 +233,14 @@ $("#go").addEventListener("click", async () => {
   try {
     say("Préparation de l’audio…");
     const audio = await toWav(file);
+    trainingWavBlob = audio.blob;
+    const wavBytes = audio.blob.size;
+    const wavDuration = wavBytes > 44 ? (wavBytes - 44) / (16000 * 2) : 0;
+    const wavView = new DataView(await audio.blob.arrayBuffer());
+    let peak = 0;
+    for (let offset = 44; offset + 1 < wavBytes; offset += 2) peak = Math.max(peak, Math.abs(wavView.getInt16(offset, true)) / 32768);
+    $("#techWav").textContent = "WAV envoyé : " + (wavBytes / 1024).toFixed(1) + " Ko ; durée : " + wavDuration.toFixed(2) + " s ; mono, 16 kHz.";
+    $("#techPeak").textContent = "Volume maximum détecté : " + peak.toFixed(4) + (peak === 0 ? " (silence numérique)" : "");
     say("Transcription en cours…");
     const fd = new FormData();
     fd.append("file", audio.blob, audio.filename);
@@ -232,11 +248,13 @@ $("#go").addEventListener("click", async () => {
     fd.append("response_format", "verbose_json");
     fd.append("timestamp_granularities[]", "segment");
     fd.append("temperature", "0");
-    if ($("#lang").value) fd.append("language", $("#lang").value);
-    const glossary = $("#gloss").value.split("\n").map(x => x.trim()).filter(Boolean);
-    const guidance = $("#lang").value ? "" : "La vidéo peut contenir du français mélangé au wolof.";
-    const prompt = [guidance, glossary.length ? "Orthographes à privilégier : " + glossary.join("; ") : ""].filter(Boolean).join(" ");
-    if (prompt) fd.append("prompt", prompt.slice(0, 900));
+    const glossaryTerms = $("#gloss").value.split("\n").map(line => {
+      const eq = line.indexOf("=");
+      return (eq >= 0 ? line.slice(eq + 1) : line).trim();
+    }).filter(Boolean);
+    const prompt = glossaryTerms.join(", ").replace(/=/g, "").slice(0, 190);
+    $("#techPrompt").textContent = "Prompt envoyé : " + (prompt || "aucun (paramètre omis)");
+    if (prompt) fd.append("prompt", prompt);
     const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST", headers: { Authorization: "Bearer " + key }, body: fd
     });
@@ -245,10 +263,20 @@ $("#go").addEventListener("click", async () => {
       try { const j = await res.json(); if (j.error && j.error.message) m += " : " + j.error.message; } catch (e) {}
       throw new Error(m);
     }
-    trainingWavBlob = audio.blob;
     const data = await res.json();
-    const rawSegments = (data.segments || []).filter(s => typeof s.text === "string" && s.text.trim());
-    const fullText = typeof data.text === "string" ? data.text.trim() : "";
+    const rawText = typeof data.text === "string" ? data.text : "";
+    const fullText = rawText.trim();
+    const receivedSegments = Array.isArray(data.segments) ? data.segments : [];
+    $("#techSegments").textContent = "Segments reçus : " + receivedSegments.length;
+    $("#techText").value = rawText;
+    const rawSegments = receivedSegments.filter(s => typeof s.text === "string" && s.text.trim());
+    if (!fullText || !rawSegments.length) {
+      segs = [];
+      render();
+      throw new Error(!fullText
+        ? "Groq a renvoyé un texte vide. Vérifie le volume du WAV et écoute le fichier original."
+        : "Groq a renvoyé du texte, mais aucun segment horodaté. Réessaie avec ce fichier.");
+    }
     if (rawSegments.length) {
       segs = rawSegments.map(s => {
         const o = s.text.trim();
@@ -256,15 +284,6 @@ $("#go").addEventListener("click", async () => {
         const review = (Number.isFinite(avg) && avg < -1) || (Number.isFinite(silence) && silence > 0.6) || (Number.isFinite(compression) && compression > 2.4);
         return { start: Number(s.start) || 0, end: Number(s.end) || Math.max(1, Number(s.start) + 1), orig: o, text: applyGloss(o), wolof: false, review, avg_logprob: Number.isFinite(avg) ? avg : null, no_speech_prob: Number.isFinite(silence) ? silence : null, compression_ratio: Number.isFinite(compression) ? compression : null };
       });
-    } else if (fullText) {
-      const duration = Number.isFinite($("#vid").duration) ? $("#vid").duration : 7;
-      segs = [{ start: 0, end: Math.max(1, duration), orig: fullText, text: applyGloss(fullText), wolof: false, review: false, avg_logprob: null, no_speech_prob: null, compression_ratio: null }];
-    } else {
-      segs = [];
-      render();
-      const count = Array.isArray(data.segments) ? data.segments.length : 0;
-      const types = audio.blob.type || "type inconnu";
-      throw new Error("Réponse Groq vide (segments reçus : " + count + "; audio envoyé : " + types + "; taille : " + Math.round(audio.blob.size / 1024) + " Ko). Le son extrait ne contient peut-être pas la voix.");
     }
     render();
     say(segs.length + " lignes trouvées. Corrige ce qui est faux, puis exporte.");
