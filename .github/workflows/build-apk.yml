@@ -49,7 +49,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Accept Android SDK licenses; ignore only the expected SIGPIPE from yes.
           set +o pipefail
           yes | sdkmanager --licenses >/dev/null
           set -o pipefail
@@ -77,30 +76,31 @@ jobs:
         run: |
           set -euo pipefail
           export KEY_ALIAS
-          # Bubblewrap init is interactive. Suppress terminal echo so secret values
-          # (including the key alias) cannot appear in the Actions log.
           expect <<'EXPECT'
           log_user 0
-          set timeout 120
+          set timeout 60
           spawn bubblewrap init --manifest=https://221cloud.github.io/teranga-subs/manifest.json --directory=./android
           expect {
-            -re {(?i)host.*(website|domain)|website.*host} { send -- "221cloud.github.io\r"; exp_continue }
+            -re {(?i)(host|domain)} { send -- "221cloud.github.io\r"; exp_continue }
             -re {(?i)start.?url} { send -- "/teranga-subs/\r"; exp_continue }
-            -re {(?i)application name|name of the application|app name} { send -- "Teranga Subs\r"; exp_continue }
+            -re {(?i)(application name|name of the application|app name)} { send -- "Teranga Subs\r"; exp_continue }
             -re {(?i)launcher name} { send -- "Teranga\r"; exp_continue }
-            -re {(?i)package.?id|application id} { send -- "com.terangasubs.app\r"; exp_continue }
+            -re {(?i)(package.?id|application id)} { send -- "com.terangasubs.app\r"; exp_continue }
             -re {(?i)version code} { send -- "1\r"; exp_continue }
             -re {(?i)((key|keystore).*(path|location)|(path|location).*(key|keystore))} { send -- "android/android.keystore\r"; exp_continue }
             -re {(?i)(key|signing).?alias|alias.*key} { send -- "$env(KEY_ALIAS)\r"; exp_continue }
+            -re {(?i)(continue|confirm|press.*enter|proceed)} { send -- "\r"; exp_continue }
+            -re {(?i)\(y/n\)|\[y/n\]} { send -- "y\r"; exp_continue }
             eof
+            timeout { puts stderr "Bubblewrap init n'a pas terminé : une question n'a pas été reconnue."; exit 1 }
           }
           EXPECT
+          test -s android/twa-manifest.json
 
       - name: Configure Bubblewrap Java and Android SDK paths
         shell: bash
         run: |
           set -euo pipefail
-          # Bubblewrap expects a bin directory at the Android SDK root.
           mkdir -p "$ANDROID_HOME/bin"
           mkdir -p "$HOME/.bubblewrap"
           printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
