@@ -338,8 +338,10 @@ $("#go").addEventListener("click", async () => {
         totalReceivedSegments += partReceived.length;
         const cleanText = partRawText.trim();
         if (isOnlyDots(cleanText)) {
+          // Groq n'a rien reconnu : ne pas attribuer toute la durée du morceau à une phrase wolof.
+          // Créer seulement un court repère manuel, que l'utilisateur pourra ajuster.
           segs.push({
-            start: partStart, end: partEnd, orig: "", text: "",
+            start: partStart, end: Math.min(partEnd, partStart + 0.9), orig: "", text: "",
             wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null
           });
         } else {
