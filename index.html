@@ -2,7 +2,13 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E6B4A">
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./icons/icon-192.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Teranga">
 <title>Sous-titres rapides</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
@@ -37,12 +43,20 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .row .t{flex:0 0 auto;background:#fff;color:var(--green);border:1px solid var(--line);padding:6px 8px;font-size:13px}
 .row textarea{flex:1;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;resize:none;overflow:hidden;color:var(--ink);background:#fff}
 .hint{font-size:14px;color:var(--muted)}
+.install-help p{margin:8px 0 0;color:var(--muted);font-size:14px}
+#go:disabled{cursor:not-allowed}
 </style>
 </head>
 <body>
 <main>
 <h1>Sous-titres rapides</h1>
 <p class="lead">Envoie une vidéo, corrige le texte, exporte un fichier SRT pour ton logiciel de montage.</p>
+
+<details class="install-help">
+<summary>Installer l’application</summary>
+<p><strong>Sur iPhone :</strong> ouvre cette page dans Safari, touche Partager, puis « Sur l’écran d’accueil ».</p>
+<p><strong>Sur Android :</strong> ouvre le menu du navigateur, puis « Installer l’application » (ou « Ajouter à l’écran d’accueil » selon le navigateur).</p>
+</details>
 
 <details>
 <summary>Réglages</summary>
@@ -115,14 +129,30 @@ for (const id of ["key", "lang", "maxlen", "gloss", "wolofIntro"]) {
 
 function say(msg, err) { const s = $("#status"); s.textContent = msg; s.className = err ? "err" : ""; }
 
+function updateConnectionState() {
+  const btn = $("#go");
+  if (!navigator.onLine) {
+    btn.textContent = "Connexion Internet nécessaire pour transcrire";
+    btn.disabled = true;
+    say("Application hors connexion. Tu peux ouvrir l’application, mais une connexion Internet est nécessaire pour transcrire.", true);
+  } else {
+    btn.textContent = "Transcrire";
+    if (file) btn.disabled = false;
+    if ($("#status").textContent.startsWith("Application hors connexion.")) say("Connexion rétablie. Tu peux transcrire.");
+  }
+}
+window.addEventListener("online", updateConnectionState);
+window.addEventListener("offline", updateConnectionState);
+
 $("#file").addEventListener("change", e => {
   file = e.target.files[0] || null;
   if (!file) return;
   const v = $("#vid");
   v.src = URL.createObjectURL(file);
   v.hidden = false;
-  $("#go").disabled = false;
-  say("Prêt. Touche « Transcrire ».");
+  $("#go").disabled = !navigator.onLine;
+  if (navigator.onLine) say("Prêt. Touche « Transcrire ».");
+  else updateConnectionState();
 });
 
 function encodeWav(samples, rate) {
@@ -279,6 +309,7 @@ $("#go").addEventListener("click", async () => {
   const key = $("#key").value.trim();
   if (!key) { say("Ajoute ta clé Groq dans les réglages.", true); return; }
   const btn = $("#go");
+  if (!navigator.onLine) { updateConnectionState(); return; }
   btn.disabled = true;
   try {
     say("Préparation de l’audio…");
@@ -412,7 +443,7 @@ $("#go").addEventListener("click", async () => {
   } catch (e) {
     say(e.message, true);
   } finally {
-    btn.disabled = false;
+    updateConnectionState();
   }
 });
 
@@ -559,6 +590,12 @@ $("#training").addEventListener("click", () => {
   const corrections = segs.map(s => ({ debut: s.start, fin: s.end, texte_origine: s.orig, texte_corrige: s.text, wolof: !!s.wolof }));
   save(stem + ".json", JSON.stringify(corrections, null, 2), "application/json");
 });
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+updateConnectionState();
 </script>
 </body>
 </html>
