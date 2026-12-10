@@ -82,6 +82,7 @@ jobs:
           spawn bubblewrap init --manifest=https://221cloud.github.io/teranga-subs/manifest.json --directory=./android
           expect {
             -re {(?i)Do you want Bubblewrap to install the JDK} { send -- "n\r"; exp_continue }
+            -re {(?i)Path to your existing JDK 17} { send -- "$env(JAVA_HOME)\r"; exp_continue }
             -re {(?i)(host|domain)} { send -- "221cloud.github.io\r"; exp_continue }
             -re {(?i)start.?url} { send -- "/teranga-subs/\r"; exp_continue }
             -re {(?i)(application name|name of the application|app name)} { send -- "Teranga Subs\r"; exp_continue }
