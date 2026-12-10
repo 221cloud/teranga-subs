@@ -50,6 +50,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <input id="key" type="password" autocomplete="off" placeholder="gsk_...">
 <label for="lang">Langue de la vidéo</label>
 <select id="lang"><option value="">Français + wolof (détection automatique)</option><option value="fr">Français seulement</option><option value="en">Anglais</option></select>
+<label for="wolofIntro">Durée du wolof au début (secondes, 0 si aucun)</label>
+<input id="wolofIntro" type="number" min="0" max="780" step="0.01" value="0">
+<p class="hint">À utiliser seulement si la vidéo commence par du wolof. Cette durée sera gardée comme ligne à compléter, puis le français sera transcrit après.</p>
 <label for="maxlen">Longueur maximale d’une ligne (caractères)</label>
 <input id="maxlen" type="number" min="10" max="80" value="32">
 <label for="gloss">Glossaire (une correction par ligne, sous la forme <em>mal écrit = bien écrit</em>)</label>
@@ -104,7 +107,7 @@ let trainingWavBlob = null;
 let nextReviewIndex = -1;
 let clipPlayback = null;
 
-for (const id of ["key", "lang", "maxlen", "gloss"]) {
+for (const id of ["key", "lang", "maxlen", "gloss", "wolofIntro"]) {
   const el = $("#" + id), saved = store.get("st_" + id);
   if (saved && !(id === "lang" && saved === "fr")) el.value = saved;
   el.addEventListener("input", () => store.set("st_" + id, el.value));
@@ -285,8 +288,17 @@ $("#go").addEventListener("click", async () => {
     const wavBytes = audio.blob.size;
     const totalFrames = Math.floor((wavBytes - 44) / 2);
     const totalDuration = totalFrames / 16000;
+    const introSeconds = Number($("#wolofIntro").value) || 0;
+    if (!Number.isFinite(introSeconds) || introSeconds < 0 || introSeconds >= totalDuration) {
+      throw new Error("La durée du wolof au début doit être positive et inférieure à la durée de la vidéo.");
+    }
+    const introFrames = Math.round(introSeconds * 16000);
+    const remainingFrames = totalFrames - introFrames;
     const chunkFrames = 30 * 16000;
-    const totalChunks = Math.ceil(totalFrames / chunkFrames);
+    const totalChunks = Math.ceil(remainingFrames / chunkFrames);
+    if (introFrames > 0) {
+      segs.push({ start: 0, end: introFrames / 16000, orig: "", text: "", wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null });
+    }
     const glossaryTerms = $("#gloss").value.split("\\n").map(line => {
       const eq = line.indexOf("=");
       return (eq >= 0 ? line.slice(eq + 1) : line).trim().replace(/=/g, "");
@@ -305,7 +317,7 @@ $("#go").addEventListener("click", async () => {
     let totalReceivedSegments = 0;
     const chunkDetails = [];
     for (let i = 0; i < totalChunks; i++) {
-      const firstFrame = i * chunkFrames;
+      const firstFrame = introFrames + i * chunkFrames;
       const lastFrame = Math.min(totalFrames, firstFrame + chunkFrames);
       const chunkStart = firstFrame / 16000;
       const chunk = wavChunk(fullBuffer, firstFrame, lastFrame);
