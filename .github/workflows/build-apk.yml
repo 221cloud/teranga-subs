@@ -100,6 +100,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Bubblewrap expects a bin directory at the Android SDK root.
+          mkdir -p "$ANDROID_HOME/bin"
           mkdir -p "$HOME/.bubblewrap"
           printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
           cat "$HOME/.bubblewrap/config.json"
