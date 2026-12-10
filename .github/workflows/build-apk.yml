@@ -49,7 +49,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Accept Android SDK licenses; ignore only the expected SIGPIPE from yes.
+          set +o pipefail
           yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
 
       - name: Install Bubblewrap and expect
