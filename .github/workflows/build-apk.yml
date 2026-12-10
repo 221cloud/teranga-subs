@@ -52,7 +52,8 @@ jobs:
           set +o pipefail
           yes | sdkmanager --licenses >/dev/null
           set -o pipefail
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          sdkmanager --sdk_root="$ANDROID_HOME" "cmdline-tools;latest" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          test -d "$ANDROID_HOME/build-tools"
 
       - name: Install Bubblewrap
         shell: bash
@@ -66,6 +67,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME/.bubblewrap"
           printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
+          bubblewrap updateConfig --androidSdkPath "$ANDROID_HOME"
+          test -d "$ANDROID_HOME/build-tools"
           bubblewrap doctor
 
       - name: Create TWA manifest and generate Android project
