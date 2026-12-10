@@ -511,7 +511,7 @@ function render() {
     });
     times.append(startInput, document.createTextNode("→"), endInput);
     const ta = document.createElement("textarea"); ta.value = s.text; ta.rows = 1; ta.placeholder = "Écris ici ce que tu entends";
-    ta.addEventListener("input", () => { s.text = ta.value; if (!s.text.trim()) s.wolof = true; size(ta); });
+    ta.addEventListener("input", () => { s.text = ta.value; if (!s.text.trim()) s.wolof = true; size(ta); updateCaptionButton(); });
     edit.append(times, ta);
     if (s.review) { const note = document.createElement("div"); note.className = "review-note"; note.textContent = "à vérifier"; edit.append(note); }
     const checkLabel = document.createElement("label"); checkLabel.className = "wolof-check";
