@@ -113,6 +113,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: teranga-subs-android-apk
-          path: android/app-release-signed.apk
+          path: '**/app-release-signed.apk'
           if-no-files-found: error
           retention-days: 30
