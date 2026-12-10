@@ -54,65 +54,93 @@ jobs:
           set -o pipefail
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
 
-      - name: Install Bubblewrap and expect
+      - name: Install Bubblewrap
         shell: bash
         run: |
           set -euo pipefail
           npm install --global @bubblewrap/cli
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq expect
-
-      - name: Decode signing keystore
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p android
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/android.keystore
-          chmod 600 android/android.keystore
-          test -s android/android.keystore
-
-      - name: Initialize Android Trusted Web Activity
-        shell: bash
-        run: |
-          set -euo pipefail
-          export KEY_ALIAS
-          expect <<'EXPECT'
-          log_user 1
-          set timeout 120
-          spawn bubblewrap init --manifest=https://221cloud.github.io/teranga-subs/manifest.json --directory=./android
-          expect {
-            -re {(?i)Do you want Bubblewrap to install the JDK} { send -- "n\r"; exp_continue }
-            -re {(?i)Path to your existing JDK 17} { send -- "$env(JAVA_HOME)\r"; exp_continue }
-            -re {(?i)(host|domain)} { send -- "221cloud.github.io\r"; exp_continue }
-            -re {(?i)start.?url} { send -- "/teranga-subs/\r"; exp_continue }
-            -re {(?i)(application name|name of the application|app name)} { send -- "Teranga Subs\r"; exp_continue }
-            -re {(?i)launcher name} { send -- "Teranga\r"; exp_continue }
-            -re {(?i)(package.?id|application id)} { send -- "com.terangasubs.app\r"; exp_continue }
-            -re {(?i)version code} { send -- "1\r"; exp_continue }
-            -re {(?i)((key|keystore).*(path|location)|(path|location).*(key|keystore))} { send -- "android/android.keystore\r"; exp_continue }
-            -re {(?i)(key|signing).?alias|alias.*key} { send -- "$env(KEY_ALIAS)\r"; exp_continue }
-            -re {(?i)(continue|confirm|press.*enter|proceed)} { send -- "\r"; exp_continue }
-            -re {(?i)\\(y/n\\)|\\[y/n\\]} { send -- "y\r"; exp_continue }
-            eof
-            timeout { puts stderr "Bubblewrap init n'a pas terminé : une question n'a pas été reconnue."; exit 1 }
-          }
-          EXPECT
-          test -s android/twa-manifest.json
 
       - name: Configure Bubblewrap Java and Android SDK paths
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$ANDROID_HOME/bin"
           mkdir -p "$HOME/.bubblewrap"
-          printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
-          cat "$HOME/.bubblewrap/config.json"
+          printf '{"jdkPath":"%s","androidSdkPath":"%s"}\\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
+          bubblewrap doctor
 
-      - name: Build signed APK
+      - name: Create TWA manifest and generate Android project
         shell: bash
         run: |
           set -euo pipefail
-          bubblewrap build --manifest=./android/twa-manifest.json --signingKeyPath=./android/android.keystore --signingKeyAlias="$KEY_ALIAS"
+          node <<'NODE'
+          const fs = require('fs');
+          const manifest = {
+            packageId: "com.terangasubs.app",
+            host: "221cloud.github.io",
+            name: "Teranga Subs",
+            launcherName: "Teranga",
+            display: "standalone",
+            displayOverride: [],
+            themeColor: "#0E6B4A",
+            themeColorDark: "#000000",
+            navigationColor: "#000000",
+            navigationColorDark: "#000000",
+            navigationDividerColor: "#00000000",
+            navigationDividerColorDark: "#000000",
+            backgroundColor: "#EDF0EE",
+            enableNotifications: true,
+            startUrl: "/teranga-subs/",
+            iconUrl: "https://221cloud.github.io/teranga-subs/icons/icon-512.png",
+            maskableIconUrl: "https://221cloud.github.io/teranga-subs/icons/icon-maskable-512.png",
+            splashScreenFadeOutDuration: 300,
+            signingKey: {
+              path: "./android.keystore",
+              alias: process.env.KEY_ALIAS
+            },
+            appVersionCode: 1,
+            appVersion: "1.0.0",
+            shortcuts: [],
+            generatorApp: "Bubblewrap",
+            webManifestUrl: "https://221cloud.github.io/teranga-subs/manifest.json",
+            fallbackType: "customtabs",
+            features: {},
+            alphaDependencies: { enabled: false },
+            enableSiteSettingsShortcut: true,
+            isChromeOSOnly: false,
+            isMetaQuest: false,
+            fullScopeUrl: "https://221cloud.github.io/teranga-subs/",
+            minSdkVersion: 21,
+            orientation: "default",
+            fingerprints: [],
+            additionalTrustedOrigins: [],
+            retainedBundles: []
+          };
+          if (!manifest.signingKey.alias) {
+            throw new Error("Le secret KEY_ALIAS est absent.");
+          }
+          fs.writeFileSync("twa-manifest.json", JSON.stringify(manifest, null, 2));
+          NODE
+          mkdir -p android
+          cd android
+          bubblewrap update --skipVersionUpgrade --manifest=../twa-manifest.json
+          test -f gradlew
+          test -f ../twa-manifest.json
+
+      - name: Decode signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s twa-manifest.json
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/android.keystore
+          chmod 600 android/android.keystore
+          test -s android/android.keystore
+
+      - name: Build signed APK
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          bubblewrap build --manifest=../twa-manifest.json --signingKeyPath=./android.keystore --signingKeyAlias="$KEY_ALIAS"
 
       - name: Show signing certificate SHA-256
         shell: bash
