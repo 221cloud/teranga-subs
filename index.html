@@ -296,6 +296,7 @@ $("#go").addEventListener("click", async () => {
     const remainingFrames = totalFrames - introFrames;
     const chunkFrames = 30 * 16000;
     const totalChunks = Math.ceil(remainingFrames / chunkFrames);
+    segs = [];
     if (introFrames > 0) {
       segs.push({ start: 0, end: introFrames / 16000, orig: "", text: "", wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null });
     }
@@ -311,7 +312,6 @@ $("#go").addEventListener("click", async () => {
     $("#techChunks").textContent = "";
     $("#techText").value = "";
     $("#techSegments").textContent = "Segments reçus : 0";
-    segs = [];
     let allRawText = "";
     let totalPeak = 0;
     let totalReceivedSegments = 0;
