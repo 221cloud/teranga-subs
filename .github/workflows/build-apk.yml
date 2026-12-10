@@ -110,7 +110,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bubblewrap build --manifest=./android --signingKeyPath=./android/android.keystore --signingKeyAlias="$KEY_ALIAS"
+          bubblewrap build --manifest=./android/twa-manifest.json --signingKeyPath=./android/android.keystore --signingKeyAlias="$KEY_ALIAS"
 
       - name: Show signing certificate SHA-256
         shell: bash
