@@ -52,7 +52,7 @@ jobs:
           set +o pipefail
           yes | sdkmanager --licenses >/dev/null
           set -o pipefail
-          sdkmanager --sdk_root="$ANDROID_HOME" "cmdline-tools;latest" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          sdkmanager --sdk_root="$ANDROID_HOME" "cmdline-tools;latest" "platform-tools" "platforms;android-35" "build-tools;36.1.0"
           test -d "$ANDROID_HOME/build-tools"
 
       - name: Install Bubblewrap
@@ -67,6 +67,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME/.bubblewrap"
           printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
+          if [[ ! -d "$ANDROID_HOME/bin" ]]; then
+            ln -s "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/bin"
+          fi
           bubblewrap updateConfig --androidSdkPath "$ANDROID_HOME"
           test -d "$ANDROID_HOME/build-tools"
           bubblewrap doctor
