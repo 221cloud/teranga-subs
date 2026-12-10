@@ -3,9 +3,9 @@ const APP_SHELL = [
   "./",
   "./index.html",
   "./manifest.json",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png",
-  "./icons/icon-maskable-512.png"
+  "./icons/icon-192.svg",
+  "./icons/icon-512.svg",
+  "./icons/icon-maskable-512.svg"
 ];
 
 self.addEventListener("install", event => {
@@ -39,9 +39,9 @@ self.addEventListener("fetch", event => {
     new URL("./", scopeUrl).pathname,
     new URL("./index.html", scopeUrl).pathname,
     new URL("./manifest.json", scopeUrl).pathname,
-    new URL("./icons/icon-192.png", scopeUrl).pathname,
-    new URL("./icons/icon-512.png", scopeUrl).pathname,
-    new URL("./icons/icon-maskable-512.png", scopeUrl).pathname
+    new URL("./icons/icon-192.svg", scopeUrl).pathname,
+    new URL("./icons/icon-512.svg", scopeUrl).pathname,
+    new URL("./icons/icon-maskable-512.svg", scopeUrl).pathname
   ]);
   if (!allowed.has(url.pathname)) return;
 
