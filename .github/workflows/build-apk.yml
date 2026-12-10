@@ -60,7 +60,6 @@ jobs:
         run: |
           set -euo pipefail
           npm install --global @bubblewrap/cli
-          bubblewrap updateConfig --jdkPath="$JAVA_HOME" --androidSdkPath="$ANDROID_HOME"
           sudo apt-get update -qq
           sudo apt-get install -y -qq expect
 
