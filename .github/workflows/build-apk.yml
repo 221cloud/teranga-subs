@@ -86,7 +86,7 @@ jobs:
             -re {(?i)launcher name} { send -- "Teranga\r"; exp_continue }
             -re {(?i)package.?id|application id} { send -- "com.terangasubs.app\r"; exp_continue }
             -re {(?i)version code} { send -- "1\r"; exp_continue }
-            -re {(?i)((key|keystore).*(path|location)|(path|location).*(key|keystore))} { send -- "./android.keystore\r"; exp_continue }
+            -re {(?i)((key|keystore).*(path|location)|(path|location).*(key|keystore))} { send -- "android/android.keystore\r"; exp_continue }
             -re {(?i)(key|signing).?alias|alias.*key} { send -- "$env(KEY_ALIAS)\r"; exp_continue }
             eof
           }
