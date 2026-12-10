@@ -96,6 +96,14 @@ jobs:
           }
           EXPECT
 
+      - name: Configure Bubblewrap Java and Android SDK paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.bubblewrap"
+          printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
+          cat "$HOME/.bubblewrap/config.json"
+
       - name: Build signed APK
         shell: bash
         run: |
