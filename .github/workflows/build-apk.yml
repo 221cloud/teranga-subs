@@ -1,0 +1,117 @@
+name: Build Teranga Subs APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Le secret $name manque dans Settings > Secrets and variables > Actions."
+              exit 1
+            fi
+            echo "::add-mask::${!name}"
+          done
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+      - name: Install Bubblewrap and expect
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global @bubblewrap/cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq expect
+
+      - name: Decode signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/android.keystore
+          chmod 600 android/android.keystore
+          test -s android/android.keystore
+
+      - name: Initialize Android Trusted Web Activity
+        shell: bash
+        run: |
+          set -euo pipefail
+          export KEY_ALIAS
+          # Bubblewrap init is interactive. Suppress terminal echo so secret values
+          # (including the key alias) cannot appear in the Actions log.
+          expect <<'EXPECT'
+          log_user 0
+          set timeout 120
+          spawn bubblewrap init --manifest=https://221cloud.github.io/teranga-subs/manifest.json --directory=./android
+          expect {
+            -re {(?i)host.*(website|domain)|website.*host} { send -- "221cloud.github.io\r"; exp_continue }
+            -re {(?i)start.?url} { send -- "/teranga-subs/\r"; exp_continue }
+            -re {(?i)application name|name of the application|app name} { send -- "Teranga Subs\r"; exp_continue }
+            -re {(?i)launcher name} { send -- "Teranga\r"; exp_continue }
+            -re {(?i)package.?id|application id} { send -- "com.terangasubs.app\r"; exp_continue }
+            -re {(?i)version code} { send -- "1\r"; exp_continue }
+            -re {(?i)(key|keystore).*(path|location)} { send -- "./android.keystore\r"; exp_continue }
+            -re {(?i)(key|signing).?alias|alias.*key} { send -- "$env(KEY_ALIAS)\r"; exp_continue }
+            eof
+          }
+          EXPECT
+
+      - name: Build signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          bubblewrap build --manifest=./android --signingKeyPath=./android/android.keystore --signingKeyAlias="$KEY_ALIAS"
+
+      - name: Show signing certificate SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          FINGERPRINT="$(keytool -list -v -keystore android/android.keystore -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" 2>/dev/null | awk -F': ' '/SHA256:/{print $2; exit}')"
+          if [[ -z "$FINGERPRINT" ]]; then
+            echo "::error::Impossible de lire l'empreinte SHA-256 du certificat."
+            exit 1
+          fi
+          echo "Empreinte SHA-256 du certificat de signature : $FINGERPRINT"
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: teranga-subs-android-apk
+          path: android/app-release-signed.apk
+          if-no-files-found: error
+          retention-days: 30
