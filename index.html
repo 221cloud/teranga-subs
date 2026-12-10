@@ -45,6 +45,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .hint{font-size:14px;color:var(--muted)}
 .install-help p{margin:8px 0 0;color:var(--muted);font-size:14px}
 #go:disabled{cursor:not-allowed}
+.legend-output{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px;background:#F8FAF8}
+.legend-output h3{font:600 16px "Bricolage Grotesque",system-ui;margin:0 0 6px}
+.legend-output p{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+.legend-output .actions{margin-top:8px}
+.small-status{font-size:13px;color:var(--muted);margin:6px 0}
 </style>
 </head>
 <body>
@@ -62,6 +67,16 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <summary>Réglages</summary>
 <label for="key">Clé Groq (gratuite sur console.groq.com, reste sur ton appareil)</label>
 <input id="key" type="password" autocomplete="off" placeholder="gsk_...">
+<label for="captionPlatform">Plateforme des légendes</label>
+<select id="captionPlatform"><option value="TikTok">TikTok</option><option value="Reels">Reels</option><option value="Shorts">Shorts</option><option value="Facebook">Facebook</option></select>
+<label for="captionTone">Ton</label>
+<select id="captionTone"><option value="informatif">Informatif</option><option value="humoristique">Humoristique</option><option value="inspirant">Inspirant</option><option value="vendeur">Vendeur</option></select>
+<label for="captionLanguage">Langue de sortie</label>
+<select id="captionLanguage"><option value="français">Français</option><option value="anglais">Anglais</option><option value="wolof">Wolof</option><option value="arabe">Arabe</option><option value="espagnol">Espagnol</option><option value="portugais">Portugais</option></select>
+<label for="captionModel">Modèle Groq pour les titres et légendes</label>
+<select id="captionModel" disabled><option value="">Charge les modèles avec ta clé Groq</option></select>
+<div class="actions"><button type="button" id="refreshCaptionModels" class="alt">Actualiser les modèles Groq</button></div>
+<p id="captionModelStatus" class="small-status" role="status">La liste des modèles sera récupérée depuis Groq avec ta clé.</p>
 <label for="lang">Langue de la vidéo</label>
 <select id="lang"><option value="">Français + wolof (détection automatique)</option><option value="fr">Français seulement</option><option value="en">Anglais</option></select>
 <label for="wolofIntro">Durée du wolof au début (secondes, 0 si aucun)</label>
@@ -106,6 +121,14 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 <button id="training" class="alt" disabled>Exporter pour l’entraînement</button>
 </div>
 <p class="hint">Le fichier de corrections garde le texte d’origine et ta version corrigée : il servira plus tard à améliorer la reconnaissance du wolof.</p>
+</section>
+
+<section>
+<h2>4. Légendes</h2>
+<p class="hint">Crée des titres, une légende et des hashtags à partir du texte corrigé. Seul le texte est envoyé à Groq, jamais l’audio.</p>
+<div class="actions"><button id="generateCaptions" disabled>Générer</button></div>
+<p id="captionStatus" class="small-status" role="status">Corrige ou transcris du texte pour activer la génération.</p>
+<div id="captionResults" aria-live="polite"></div>
 </section>
 </main>
 
@@ -590,6 +613,186 @@ $("#training").addEventListener("click", () => {
   const corrections = segs.map(s => ({ debut: s.start, fin: s.end, texte_origine: s.orig, texte_corrige: s.text, wolof: !!s.wolof }));
   save(stem + ".json", JSON.stringify(corrections, null, 2), "application/json");
 });
+// Titres, légendes et hashtags : seul le texte corrigé est transmis à Groq.
+const captionStore = {
+  get: k => { try { return localStorage.getItem("st_" + k) || ""; } catch (e) { return ""; } },
+  set: (k, v) => { try { localStorage.setItem("st_" + k, v); } catch (e) {} }
+};
+for (const id of ["captionPlatform", "captionTone", "captionLanguage", "captionModel"]) {
+  const el = $("#" + id), saved = captionStore.get(id);
+  if (saved) el.value = saved;
+  el.addEventListener("change", () => captionStore.set(id, el.value));
+}
+
+function getCorrectedText() {
+  return segs.map(s => String(s.text || "").trim()).filter(Boolean).join("\n");
+}
+function updateCaptionButton() {
+  const hasText = !!getCorrectedText();
+  $("#generateCaptions").disabled = !hasText;
+  if (!hasText) $("#captionStatus").textContent = "Corrige ou transcris du texte pour activer la génération.";
+  else if (!$("#captionResults").children.length) $("#captionStatus").textContent = "Texte prêt. Choisis les réglages puis touche « Générer ».";
+}
+async function loadCaptionModels() {
+  const key = $("#key").value.trim();
+  const select = $("#captionModel");
+  const status = $("#captionModelStatus");
+  if (!key) {
+    status.textContent = "Ajoute d’abord ta clé Groq dans les réglages.";
+    select.disabled = true;
+    return;
+  }
+  const refresh = $("#refreshCaptionModels");
+  refresh.disabled = true;
+  status.textContent = "Récupération des modèles disponibles chez Groq…";
+  try {
+    const response = await fetch("https://api.groq.com/openai/v1/models", {
+      method: "GET", headers: { Authorization: "Bearer " + key }
+    });
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) throw new Error("Clé Groq invalide ou non autorisée. Vérifie la clé dans les réglages.");
+      if (response.status === 429) throw new Error("Limite Groq atteinte lors du chargement des modèles. Réessaie un peu plus tard.");
+      throw new Error("Impossible de charger les modèles Groq (erreur " + response.status + ").");
+    }
+    const data = await response.json();
+    const models = (Array.isArray(data.data) ? data.data : [])
+      .filter(m => m && typeof m.id === "string" && m.active !== false)
+      .filter(m => !/(whisper|audio|speech|tts|guard|embedding|moderation|orpheus)/i.test(m.id))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    if (!models.length) throw new Error("Aucun modèle de génération de texte compatible n’a été trouvé pour cette clé.");
+    const previous = select.value || captionStore.get("captionModel");
+    select.textContent = "";
+    for (const model of models) {
+      const option = document.createElement("option");
+      option.value = model.id;
+      option.textContent = model.id;
+      select.append(option);
+    }
+    select.disabled = false;
+    if (models.some(m => m.id === previous)) select.value = previous;
+    else select.selectedIndex = 0;
+    captionStore.set("captionModel", select.value);
+    status.textContent = models.length + " modèles de texte disponibles. Modèle sélectionné : " + select.value + ".";
+  } catch (error) {
+    status.textContent = error.message || "Erreur lors du chargement des modèles Groq.";
+    select.disabled = true;
+  } finally {
+    refresh.disabled = false;
+  }
+}
+$("#refreshCaptionModels").addEventListener("click", loadCaptionModels);
+$("#key").addEventListener("change", loadCaptionModels);
+$("#key").addEventListener("blur", () => {
+  if ($("#key").value.trim() && !$("#captionModel").options.length) loadCaptionModels();
+});
+
+function showCaptionError(message) {
+  $("#captionStatus").textContent = message;
+  $("#captionStatus").className = "small-status err";
+}
+function addCopyButton(container, value, label) {
+  const button = document.createElement("button");
+  button.type = "button"; button.className = "alt"; button.textContent = "Copier";
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      $("#captionStatus").textContent = label + " copié.";
+      $("#captionStatus").className = "small-status";
+    } catch (e) {
+      showCaptionError("Copie impossible. Sélectionne le texte et copie-le manuellement.");
+    }
+  });
+  container.append(button);
+}
+function renderCaptionResults(result) {
+  const root = $("#captionResults");
+  root.textContent = "";
+  const titles = Array.isArray(result.titles) ? result.titles.slice(0, 3) : [];
+  if (titles.length !== 3 || typeof result.caption !== "string" || !Array.isArray(result.hashtags)) {
+    throw new Error("La réponse de Groq est incomplète. Appuie sur « Générer » pour réessayer.");
+  }
+  const makeBlock = (heading, value, copyLabel) => {
+    const block = document.createElement("div"); block.className = "legend-output";
+    const h = document.createElement("h3"); h.textContent = heading;
+    const p = document.createElement("p"); p.textContent = value;
+    block.append(h, p); addCopyButton(block, value, copyLabel); root.append(block);
+  };
+  titles.forEach((title, index) => makeBlock("Titre " + (index + 1), String(title), "Titre " + (index + 1)));
+  makeBlock("Légende", result.caption, "Légende");
+  const tags = result.hashtags.map(tag => String(tag).trim()).filter(Boolean).slice(0, 12);
+  if (tags.length < 8) throw new Error("Groq n’a pas fourni assez de hashtags. Appuie sur « Générer » pour réessayer.");
+  makeBlock("Hashtags", tags.join(" "), "Hashtags");
+}
+$("#generateCaptions").addEventListener("click", async () => {
+  const key = $("#key").value.trim();
+  if (!key) { showCaptionError("Clé Groq manquante. Ajoute-la dans les réglages."); return; }
+  const model = $("#captionModel").value;
+  if (!model) { showCaptionError("Choisis un modèle Groq dans les réglages, puis actualise la liste si nécessaire."); return; }
+  const correctedText = getCorrectedText();
+  if (!correctedText) { showCaptionError("Il n’y a pas encore de texte corrigé à envoyer."); updateCaptionButton(); return; }
+  if (correctedText.length > 24000) {
+    showCaptionError("Le texte est trop long (plus de 24 000 caractères). Réduis-le ou génère les légendes en plusieurs parties.");
+    return;
+  }
+  const button = $("#generateCaptions");
+  button.disabled = true;
+  $("#captionResults").textContent = "";
+  $("#captionStatus").className = "small-status";
+  $("#captionStatus").textContent = "Génération des titres, de la légende et des hashtags…";
+  const platform = $("#captionPlatform").value;
+  const tone = $("#captionTone").value;
+  const language = $("#captionLanguage").value;
+  const systemPrompt = [
+    "Tu es un assistant éditorial pour créateurs de contenu.",
+    "Travaille uniquement à partir de la transcription fournie.",
+    "Règle absolue : n'invente jamais de faits, chiffres, noms, lieux, événements, citations ou détails absents de la transcription.",
+    "N'écris jamais toi-même en wolof. Tu peux uniquement reprendre à l'identique des mots ou expressions wolof déjà présents dans la transcription. N'en ajoute, ne les traduis et ne les reformule pas.",
+    "Rédige dans la langue demandée, en respectant le ton et la plateforme.",
+    "Retourne uniquement un objet JSON valide avec exactement ces champs : titles (tableau de 3 chaînes), caption (une chaîne), hashtags (tableau de 8 à 12 chaînes commençant par #).",
+    "Les titres doivent être accrocheurs sans exagérer ni ajouter de faits. La légende doit être adaptée à la plateforme."
+  ].join(" ");
+  const userPrompt = "Plateforme : " + platform + "\nTon : " + tone + "\nLangue de sortie : " + language + "\n\nTranscription corrigée (source unique, ne rien supposer au-delà de ce texte) :\n" + correctedText;
+  try {
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
+        temperature: 0.7,
+        max_completion_tokens: 1200
+      })
+    });
+    if (!response.ok) {
+      let detail = "";
+      try { const payload = await response.json(); detail = payload.error && payload.error.message ? payload.error.message : ""; } catch (e) {}
+      const lower = detail.toLowerCase();
+      if (response.status === 401 || response.status === 403) throw new Error("Clé Groq invalide ou non autorisée. Vérifie la clé dans les réglages.");
+      if (response.status === 429) throw new Error("Quota ou limite de requêtes Groq atteint. Attends le renouvellement de la limite ou vérifie ton compte Groq.");
+      if (response.status === 413 || /context|too long|maximum.*token|token.*limit|length/i.test(lower)) throw new Error("Le texte est trop long pour ce modèle. Réduis la transcription ou choisis un modèle avec une fenêtre de contexte plus grande.");
+      if (response.status === 400) throw new Error("Groq a refusé la demande. Le texte est peut-être trop long pour ce modèle. " + detail);
+      throw new Error("Erreur Groq (" + response.status + "). " + detail);
+    }
+    const payload = await response.json();
+    let content = payload.choices && payload.choices[0] && payload.choices[0].message && payload.choices[0].message.content;
+    if (typeof content !== "string" || !content.trim()) throw new Error("Groq a renvoyé une réponse vide. Réessaie.");
+    content = content.trim().replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/i, "");
+    const result = JSON.parse(content);
+    renderCaptionResults(result);
+    $("#captionStatus").textContent = "Génération terminée avec le modèle " + model + ".";
+  } catch (error) {
+    showCaptionError(error instanceof SyntaxError ? "La réponse de Groq n’est pas au format attendu. Appuie sur « Générer » pour réessayer." : (error.message || "Une erreur est survenue pendant la génération."));
+  } finally {
+    button.disabled = !getCorrectedText();
+  }
+});
+const originalRenderForCaptions = render;
+render = function() {
+  originalRenderForCaptions();
+  updateCaptionButton();
+};
+updateCaptionButton();
+
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
