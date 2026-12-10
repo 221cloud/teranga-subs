@@ -233,52 +233,6 @@ function wavChunk(fullBuffer, startFrame, endFrame) {
 
 function isOnlyDots(value) { return !String(value || "").trim() || /^[.…\\s]+$/.test(String(value).trim()); }
 
-function detectSpeechRanges(buffer, startFrame, endFrame) {
-  // Détection de présence vocale par énergie, sans prétendre reconnaître les mots.
-  // Fenêtres de 20 ms, seuil adapté au bruit de fond du morceau.
-  const view = new DataView(buffer);
-  const frameSize = 320; // 20 ms à 16 kHz
-  const energies = [];
-  for (let p = startFrame; p < endFrame; p += frameSize) {
-    const stop = Math.min(endFrame, p + frameSize);
-    let sum = 0, count = 0;
-    for (let i = p; i < stop; i++) {
-      const x = view.getInt16(44 + i * 2, true) / 32768;
-      sum += x * x; count++;
-    }
-    energies.push({ start: p, end: stop, rms: count ? Math.sqrt(sum / count) : 0 });
-  }
-  if (!energies.length) return [];
-  const sorted = energies.map(x => x.rms).sort((a, b) => a - b);
-  const noiseFloor = sorted[Math.floor((sorted.length - 1) * 0.20)] || 0;
-  const threshold = Math.max(0.008, noiseFloor * 2.6);
-  const active = energies.map(x => x.rms >= threshold);
-  // Relier les coupures très courtes à l'intérieur d'une même phrase.
-  const maxGap = Math.ceil(0.12 * 16000 / frameSize);
-  for (let i = 0; i < active.length;) {
-    if (active[i]) { i++; continue; }
-    const begin = i;
-    while (i < active.length && !active[i]) i++;
-    if (begin > 0 && i < active.length && i - begin <= maxGap) {
-      for (let j = begin; j < i; j++) active[j] = true;
-    }
-  }
-  const ranges = [];
-  for (let i = 0; i < active.length;) {
-    if (!active[i]) { i++; continue; }
-    const begin = i;
-    while (i < active.length && active[i]) i++;
-    const rawStart = energies[begin].start;
-    const rawEnd = energies[i - 1].end;
-    if (rawEnd - rawStart < 0.08 * 16000) continue;
-    const pad = Math.round(0.03 * 16000);
-    ranges.push({
-      start: Math.max(startFrame, rawStart - pad) / 16000,
-      end: Math.min(endFrame, rawEnd + pad) / 16000
-    });
-  }
-  return ranges;
-}
 
 async function transcribeChunk(blob, filename, prompt, language) {
   for (let retry = 0; ; retry++) {
@@ -385,16 +339,13 @@ $("#go").addEventListener("click", async () => {
         totalReceivedSegments += partReceived.length;
         const cleanText = partRawText.trim();
         if (isOnlyDots(cleanText)) {
-          // Groq n'a rien reconnu : repérer les intervalles où l'audio contient
-          // probablement de la voix, au lieu d'inventer une durée fixe.
-          const voiceRanges = detectSpeechRanges(fullBuffer, part.startFrame, part.endFrame);
-          for (const range of voiceRanges) {
-            segs.push({
-              start: range.start, end: range.end, orig: "", text: "",
-              wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null
-            });
-          }
-          chunkDetails.push(part.label + " : détection vocale " + voiceRanges.length + " intervalle(s) ; seuil adapté au bruit de fond.");
+          // Groq n'a rien reconnu. Ne pas inventer des débuts/fins à partir du
+          // volume sonore : un bruit de fond peut créer de faux segments.
+          // Créer un seul repère manuel sur la tranche à écouter et corriger.
+          segs.push({
+            start: partStart, end: partEnd, orig: "", text: "",
+            wolof: true, review: true, avg_logprob: null, no_speech_prob: null, compression_ratio: null
+          });
         } else {
           const valid = partReceived.filter(s => typeof s.text === "string" && s.text.trim() && !isOnlyDots(s.text));
           if (valid.length) {
