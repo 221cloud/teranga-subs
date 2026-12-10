@@ -393,10 +393,20 @@ $("#go").addEventListener("click", async () => {
       sortSegments();
       render();
     }
+    // Sécuriser le repère Wolof : il doit rester présent même si un traitement
+    // intermédiaire modifie la liste des segments.
+    if (introFrames > 0 && !segs.some(s => s.wolof && Math.abs(s.start) < 0.005 && Math.abs(s.end - introSeconds) < 0.02)) {
+      segs.unshift({
+        start: 0, end: introSeconds, orig: "", text: "",
+        wolof: true, review: true, avg_logprob: null,
+        no_speech_prob: null, compression_ratio: null
+      });
+    }
     if (!segs.length) {
       render();
       throw new Error("Groq n’a fourni aucun segment exploitable.");
     }
+    sortSegments();
     render();
     say(segs.length + " lignes trouvées. Corrige ce qui est faux, puis exporte.");
   } catch (e) {
